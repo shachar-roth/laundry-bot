@@ -61,9 +61,10 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=1.0, help="simulated seconds")
     ap.add_argument("--substeps", type=int, default=10)
     ap.add_argument("--out", help="also append the JSON result to this file")
+    ap.add_argument("--verbose", action="store_true", help="show Warp's per-module compile/cache messages")
     args = ap.parse_args()
 
-    wp.config.quiet = True  # no per-kernel compile messages
+    wp.config.quiet = not args.verbose  # per-module "compiled"/"cached" messages
     wp.init()
     t0 = time.time()
     model = build(args.piles, args.device)
