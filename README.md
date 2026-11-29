@@ -200,9 +200,35 @@ Results land in `output/cloud/<run>/comparison.png`.
 ### Staying in view
 
 The floor markers also mark out the robots' work area: robots never plan to
-leave it, and back-offs are shortened near its edge. If the camera loses a
-robot anyway, it creeps back toward the middle on its last known heading;
-after 8 s the fold aborts with an error instead of hanging.
+leave it, and back-offs are shortened near its edge.
+
+If the ceiling camera loses a robot anyway (lifted cloth hides its marker, it
+drove out of view), the robot finds itself with its **front camera**:
+
+- Flat floor markers are no use here: from 10 cm up they're seen almost
+  edge-on beyond ~0.6 m. Instead a few printed A4 markers are taped low on the
+  walls (skirting-board height). **Nobody measures where**: while the ceiling
+  camera tracks a robot, the director maps every wall marker its front camera
+  sees, then fits each marker to all its sightings at once (`LandmarkMap`).
+- Lost from above, the robot's pose comes from the mapped markers (solving
+  only x, y, heading, since the camera's mount is known), smoothed by a small
+  Kalman filter driven by the speed commands (`PoseFilter`). It ignores a
+  fix that doesn't fit; a run of fixes that agree elsewhere means the robot
+  was moved, and it starts over.
+- If no marker is in view and it isn't holding cloth, it turns on the spot to
+  look for one; otherwise it creeps back toward the middle. After 20 s the
+  task aborts instead of hanging.
+
+```bash
+python scripts/relocalize_demo.py     # map, then drive r0 hidden from the ceiling camera, then "kidnap" it
+```
+
+Result (sim): all 10 wall markers mapped to ~1.5 cm. With r0 hidden from the
+ceiling camera it reached all three goals on its front camera alone: pose
+error 3 cm on average (7 cm worst), heading 0.5 degrees. Moved
+elsewhere unseen, it noticed and found itself again in 2 s (4.6 cm off).
+Good enough to keep driving and get back into view, but folding still needs
+the ceiling camera's ~1 cm.
 
 ## Honest limitations (what's simplified)
 

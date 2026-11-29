@@ -144,3 +144,70 @@ def test_pants_orientation_and_keypoints(yaw):
     R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
     for name, local in {"waist_left": (-0.2, 0.5), "waist_right": (0.2, 0.5), "hem_left": (-0.27, -0.5), "hem_right": (0.27, -0.5)}.items():
         assert np.linalg.norm(getattr(k, name) - (R @ np.asarray(local) + centre)) < 0.025, name
+
+
+def _wall_marker_corners(x, y, z, yaw, size):
+    """Corners (TL, TR, BR, BL) of a marker on a wall, facing direction yaw."""
+    from laundrybot.perception import marker_corners_local
+
+    right = np.array([-math.sin(yaw), math.cos(yaw), 0.0])
+    up = np.array([0.0, 0.0, 1.0])
+    L = marker_corners_local(size)
+    return np.array([x, y, z]) + L[:, :1] * right + L[:, 1:] * up
+
+
+def test_landmark_map_learns_markers_and_relocates_robot():
+    from laundrybot.perception import LandmarkMap, Pose2D, _project, planar_pose_matrix
+
+    K = np.array([[433.0, 0, 320], [0, 433.0, 240], [0, 0, 1]])
+    T_rc = np.eye(4)  # front camera: 16 cm forward, 10 cm up, tilted 20 deg down, OpenCV axes
+    tilt = math.radians(20)
+    T_rc[:3, :3] = np.column_stack([[0, -1, 0], [-math.sin(tilt), 0, -math.cos(tilt)], [math.cos(tilt), 0, -math.sin(tilt)]])
+    T_rc[:3, 3] = [0.16, 0, 0.10]
+    walls = {20: (2.5, 0.3, 0.2, math.pi, 0.18), 21: (2.5, -0.9, 0.2, math.pi, 0.18), 22: (1.0, 2.0, 0.2, -math.pi / 2, 0.18)}
+    truth = {i: _wall_marker_corners(*w) for i, w in walls.items()}
+    rng = np.random.default_rng(0)
+
+    def view(pose):
+        T_wc = planar_pose_matrix(pose.x, pose.y, pose.yaw) @ T_rc
+        out = {}
+        for i, P in truth.items():
+            if (((P - T_wc[:3, 3]) @ T_wc[:3, :3])[:, 2] > 0.1).all():
+                uv = _project(K, T_wc, P) + rng.normal(0, 0.3, (4, 2))
+                if ((uv > 0) & (uv < [640, 480])).all():
+                    out[i] = uv
+        return out, T_wc
+
+    lm = LandmarkMap(0.18, ignore=[10, 11])
+    for k in range(12):  # tracked from above while looking around
+        pose = Pose2D(0.5 + 0.05 * k, -0.2 + 0.03 * k, math.radians(-30 + 8 * k))
+        det, T_wc = view(pose)
+        lm.observe(det, K, T_wc)
+    mapped = lm.corners()
+    assert set(mapped) >= {20, 21}
+    for i in mapped:
+        assert np.abs(mapped[i] - truth[i]).max() < 0.03, (i, mapped[i] - truth[i])
+
+    true = Pose2D(1.1, -0.3, math.radians(10))  # lost by the overhead camera
+    det, _ = view(true)
+    pose = lm.locate(det, K, T_rc)[0].pose
+    assert math.hypot(pose.x - true.x, pose.y - true.y) < 0.03
+    assert abs(math.remainder(pose.yaw - true.yaw, 2 * math.pi)) < math.radians(1.5)
+
+
+def test_pose_filter_ignores_a_bad_fix_and_restarts_when_moved():
+    from laundrybot.perception import Fix, Pose2D, PoseFilter
+
+    cov = np.diag([0.02**2, 0.02**2, math.radians(1) ** 2])
+    f = PoseFilter(Pose2D(0.0, 0.0, 0.0), t=0.0)
+    for k in range(1, 11):  # driving forward at 0.1 m/s, good fixes
+        f.predict(0.1 * k, (0.1, 0.0, 0.0))
+        assert f.update([Fix(Pose2D(0.01 * k, 0.0, 0.0), 0.3, cov, [20])]) is not None
+    assert abs(f.pose.x - 0.1) < 0.01
+    # a one-off wrong solution (the mirror fit of a lone marker) is ignored
+    assert f.update([Fix(Pose2D(0.1, 1.5, 0.4), 0.3, cov, [20])]) is None
+    assert abs(f.pose.y) < 0.01
+    # ...but a run of consistent fixes elsewhere means the robot was moved
+    for _ in range(PoseFilter.RESET_AFTER):
+        f.update([Fix(Pose2D(-0.7, 0.55, -2.4), 0.3, cov, [28])])
+    assert f.resets == 1 and math.hypot(f.pose.x + 0.7, f.pose.y - 0.55) < 0.01

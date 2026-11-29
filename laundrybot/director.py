@@ -29,10 +29,14 @@ from .perception import (
     CameraModel,
     ClothDetector,
     ClothObservation,
+    LandmarkMap,
     Pose2D,
+    PoseFilter,
     RobotTracker,
     detect_markers,
     garment_frame,
+    marker_corners_world,
+    planar_pose_matrix,
     pants_keypoints,
     shirt_frame,
     shirt_keypoints,
@@ -70,6 +74,22 @@ def parallel(*tasks: Task) -> Task:
         if live:
             yield
     return results
+
+
+class _CommandLog:
+    """Passes everything through to a robot driver, remembering the last base
+    speed command (for dead reckoning when no camera can see the robot)."""
+
+    def __init__(self, driver: RobotDriver):
+        self._driver = driver
+        self.cmd = (0.0, 0.0, 0.0)
+
+    def set_base_velocity(self, vx: float, vy: float, wz: float) -> None:
+        self.cmd = (float(vx), float(vy), float(wz))
+        self._driver.set_base_velocity(vx, vy, wz)
+
+    def __getattr__(self, name):
+        return getattr(self._driver, name)
 
 
 @dataclass
@@ -113,6 +133,10 @@ class Director:
     KP_POS = 1.5
     KP_YAW = 2.0
     STALE_LIMIT = 0.5  # s without seeing a robot's marker -> stop it
+    # Front cameras: printed size of the wall markers, and how often to map them
+    LANDMARK_SIZE = 0.18
+    MAP_PERIOD = 0.5  # s between mapping looks per robot while the ceiling camera sees it
+    SEARCH_TURN = 0.5  # rad/s, turning on the spot to look for wall markers
 
     def __init__(
         self,
@@ -138,8 +162,15 @@ class Director:
         self.MAX_LIFT = min(type(self).MAX_LIFT, max_height(geometry, self.PEAK_REACH) - 0.03)
         self.HOME_TIP = tuple(geometry.home_tip)
         self.V_MAX = min(type(self).V_MAX, geometry.max_speed)
-        self.robots = [RobotState(r, np.array(self.HOME_TIP, float)) for r in robots]
+        self.robots = [RobotState(_CommandLog(r), np.array(self.HOME_TIP, float)) for r in robots]
         self.tracker = RobotTracker(self.cam, geometry, [r.id for r in self.robots])
+        # Markers for the robots' front cameras: floor markers are known, wall
+        # markers get mapped as the robots look around (see LandmarkMap)
+        known = {mid: marker_corners_world(x, y, size, z=0.0012) for mid, (x, y, size) in floor_markers.items()}
+        self.landmarks = LandmarkMap(self.LANDMARK_SIZE, known, ignore=[r.id for r in self.robots])
+        self._front_t = {r.id: -math.inf for r in self.robots}
+        self.pose_filters: dict[int, PoseFilter] = {}  # robots the ceiling camera has lost
+        self.front_fixes: list[tuple[float, str, Pose2D, float, list[int]]] = []  # (t, robot, pose, rms px, marker ids)
         self.cloth_detector = ClothDetector()
         self.cloth: ClothObservation | None = None  # the item being worked on
         self.others: list[ClothObservation] = []  # other items on the floor (obstacles)
@@ -174,6 +205,46 @@ class Director:
             else:
                 return
         self.tracker.update(self.detections, t)
+        self._front_cameras(t)
+
+    def _front_cameras(self, t: float) -> None:
+        """While the ceiling camera sees a robot, map the wall markers in its
+        front camera now and then. When it doesn't, find the robot from them."""
+        for rs in self.robots:
+            cam = getattr(rs.driver, "front_camera", None)
+            if cam is None:
+                continue
+            tracked = self.tracker.last_seen[rs.id] == t and self.tracker.source.get(rs.id) == "overhead"
+            if tracked:
+                self.pose_filters.pop(rs.id, None)
+                if t - self._front_t[rs.id] < self.MAP_PERIOD:
+                    continue
+            elif rs.id not in self.tracker.poses:
+                continue  # never seen: nothing to start from
+            self._front_t[rs.id] = t
+            img, K, T_rc = cam()
+            det = detect_markers(img)
+            if tracked:
+                p = self.pose(rs)
+                self.landmarks.observe(det, K, planar_pose_matrix(p.x, p.y, p.yaw) @ T_rc)
+                continue
+            f = self.pose_filters.get(rs.id)
+            if f is None:
+                f = self.pose_filters[rs.id] = PoseFilter(self.tracker.poses[rs.id], self.tracker.last_seen[rs.id])
+            f.predict(t, rs.driver.cmd)
+            resets = f.resets
+            fixes = self.landmarks.locate(det, K, T_rc, guess=f.pose)
+            used = f.update(fixes)
+            if f.resets > resets:
+                self.log(f"{rs.driver.name}: front camera disagrees with where it should be - robot was moved? starting over from markers {fixes[0].ids}")
+                used = fixes[0]
+            if used is None:
+                self.tracker.poses[rs.id] = f.pose  # dead reckoning only: not "seen"
+                continue
+            if self.tracker.source.get(rs.id) != "front camera":
+                self.log(f"{rs.driver.name}: ceiling camera lost it - located by its front camera (markers {used.ids})")
+            self.tracker.set(rs.id, f.pose, t, "front camera")
+            self.front_fixes.append((t, rs.driver.name, f.pose, used.rms, used.ids))
 
     def wait(self, seconds: float) -> Task:
         for _ in range(max(1, int(round(seconds / CTRL_DT)))):
@@ -218,16 +289,22 @@ class Director:
         (x0, y0), (x1, y1) = self.bounds
         return x0 + margin <= xy[0] <= x1 - margin and y0 + margin <= xy[1] <= y1 - margin
 
-    def wait_until_tracked(self, rs: RobotState, recover_after: float = 1.0, give_up_after: float = 8.0) -> Task:
-        """Pause a robot the camera can't see. If it stays lost, creep it back
-        toward the middle of the work area (steering by its last known
-        heading) until the camera finds it again."""
+    def wait_until_tracked(self, rs: RobotState, recover_after: float = 1.0, give_up_after: float = 20.0) -> Task:
+        """Pause a robot no camera can place. (Its front camera usually can: see
+        _front_cameras.) If it stays lost and isn't holding cloth, turn on the
+        spot to look for wall markers; failing that, creep back toward the
+        middle of the work area (steering by its last known heading)."""
+        search_time = 2 * math.pi / self.SEARCH_TURN
         while self.tracker.age(rs.id, self.t) > self.STALE_LIMIT:
             lost_for = self.tracker.age(rs.id, self.t)
             if lost_for > give_up_after:
                 self.stop(rs)
                 raise FoldFailed(f"{rs.driver.name}: lost by the camera for {lost_for:.0f} s")
-            if lost_for > recover_after and rs.id in self.tracker.poses:
+            searching = recover_after < lost_for < recover_after + search_time
+            if searching and hasattr(rs.driver, "front_camera") and not rs.driver.holding():
+                rs.status = "lost - looking around for wall markers"
+                rs.driver.set_base_velocity(0.0, 0.0, self.SEARCH_TURN)
+            elif lost_for > recover_after and rs.id in self.tracker.poses:
                 rs.status = "lost - creeping back into view"
                 last = self.tracker.poses[rs.id]
                 to_centre = self.work_centre - last.xy
@@ -240,7 +317,7 @@ class Director:
             yield
         if rs.status.startswith("lost"):
             self.stop(rs)
-            self.log(f"{rs.driver.name}: back in view")
+            self.log(f"{rs.driver.name}: located again ({self.tracker.source.get(rs.id)})")
             rs.status = "found"
 
     def drive_to(

@@ -42,6 +42,10 @@ class SceneSpec:
     floor_markers: dict[int, tuple[float, float, float]] = field(
         default_factory=lambda: {0: (-1.6, 1.25, 0.16), 1: (1.6, 1.25, 0.16), 2: (1.6, -1.25, 0.16), 3: (-1.6, -1.25, 0.16)}
     )
+    # Printed markers taped low on the walls {id: (x, y, z, facing yaw, size)},
+    # for the robots' front cameras. The director is NOT told where they are
+    # (it maps them itself). None = a ring of them around the room.
+    landmarks: dict[int, tuple[float, float, float, float, float]] | None = None
     camera_height: float = 2.6
     camera_fovy_deg: float = 62.0  # wide-ish lens: home ceilings are only ~2.6 m
     camera_res: tuple[int, int] = (1280, 960)  # (W, H)
@@ -52,6 +56,44 @@ class SceneSpec:
     @property
     def garment_list(self) -> list:
         return self.garments if self.garments is not None else [self.garment]
+
+
+LANDMARK_SIZE = 0.18  # fits on an A4 sheet
+LANDMARK_FIRST_ID = 20
+
+
+def room_half_size(spec: "SceneSpec") -> tuple[float, float]:
+    """Half the room's size: the floor reaches 0.8 m past the floor markers."""
+    return (max(abs(x) for x, _, _ in spec.floor_markers.values()) + 0.8,
+            max(abs(y) for _, y, _ in spec.floor_markers.values()) + 0.8)
+
+
+def wall_landmarks(spec: "SceneSpec", spacing: float = 1.3, z: float = 0.13, size: float = LANDMARK_SIZE):
+    """A marker every ~`spacing` m along each wall, centred `z` above the floor
+    (skirting-board height: the front camera is 10 cm up, tilted down, so a
+    higher marker leaves the top of its view when the robot is near the wall)."""
+    if spec.landmarks is not None:
+        return spec.landmarks
+    mx, my = room_half_size(spec)
+    out, mid = {}, LANDMARK_FIRST_ID
+    for (x0, y0), (x1, y1), yaw in [((-mx, my), (mx, my), -math.pi / 2), ((mx, -my), (-mx, -my), math.pi / 2),
+                                    ((mx, my), (mx, -my), math.pi), ((-mx, -my), (-mx, my), 0.0)]:
+        length = math.hypot(x1 - x0, y1 - y0)
+        n = max(1, round(length / spacing) - 1)
+        for k in range(1, n + 1):
+            s = k / (n + 1)
+            out[mid] = (x0 + (x1 - x0) * s, y0 + (y1 - y0) * s, z, yaw, size)
+            mid += 1
+    return out
+
+
+def _wall_marker_xml(mid: int, x, y, z, yaw, size) -> str:
+    """A marker standing upright, its printed face toward direction `yaw`."""
+    ax = f"{-math.sin(yaw):.5f} {math.cos(yaw):.5f} 0 0 0 1"
+    back = size * 8 / 6 / 2 + 0.02
+    return (f'<body name="landmark{mid}" pos="{x:.4f} {y:.4f} {z:.4f}" xyaxes="{ax}">'
+            f'<geom type="box" size="{back:.4f} {back:.4f} 0.002" pos="0 0 -0.003" rgba=".55 .55 .6 1" contype="0" conaffinity="0" mass="0"/>'
+            + _marker_geoms(mid, size, 0.0, 0.0, 0.0, f"landmark{mid}") + "</body>")
 
 
 def flex_name(k: int) -> str:
@@ -150,6 +192,7 @@ def build_scene_xml(spec: SceneSpec) -> str:
     floor_markers = "\n".join(
         _marker_geoms(mid, size, x, y, 0.0012, f"floor_marker{mid}") for mid, (x, y, size) in spec.floor_markers.items()
     )
+    floor_markers += "\n" + "\n".join(_wall_marker_xml(mid, *v) for mid, v in wall_landmarks(spec).items())
     robots = "\n".join(_robot_xml(r, g) for r in spec.robots)
     vertex_bodies = [f"{flex_name(k)}_{i}" for k, gm in enumerate(garments) for i in range(gm.n_vertices)]
 
@@ -173,8 +216,7 @@ def build_scene_xml(spec: SceneSpec) -> str:
         for k, gm in enumerate(garments)
     )
     flexes = "\n".join(gm.flexcomp_xml(flex_name(k), flex_name(k)) for k, gm in enumerate(garments))
-    mx = max(abs(x) for x, _, _ in spec.floor_markers.values()) + 0.8
-    my = max(abs(y) for _, y, _ in spec.floor_markers.values()) + 0.8
+    mx, my = room_half_size(spec)
     acts = "\n".join(
         f"""<velocity name="{r.name}_vx" joint="{r.name}_x" kv="400"/>
         <velocity name="{r.name}_vy" joint="{r.name}_y" kv="400"/>

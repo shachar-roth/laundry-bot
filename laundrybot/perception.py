@@ -4,6 +4,9 @@
                    floor at known spots (no manual measuring of the camera).
 2. RobotTracker  - each robot's position + heading from the marker on its top.
 3. ClothDetector - the towel's outline and corners (colour segmentation).
+4. LandmarkMap   - markers the robots' own front cameras see (printed sheets
+                   taped low on the walls), mapped automatically, so a robot the
+                   ceiling camera has lost can still work out where it is.
 
 All of this is classic OpenCV, no machine learning yet. It works because the
 sim towel is a solid colour on a contrasting floor. Real laundry on a real bed
@@ -12,6 +15,7 @@ will need a learned segmenter here; the rest of the pipeline stays the same.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import cv2
@@ -131,6 +135,7 @@ class RobotTracker:
         self.g = geometry
         self.poses: dict[int, Pose2D] = {}
         self.last_seen: dict[int, float] = {i: -math.inf for i in robot_ids}
+        self.source: dict[int, str] = {}  # "overhead" or "front camera"
 
     def update(self, detections: dict[int, np.ndarray], t: float) -> None:
         for rid in self.last_seen:
@@ -144,9 +149,290 @@ class RobotTracker:
             base = centre - self.g.marker_offset_x * np.array([math.cos(yaw), math.sin(yaw)])
             self.poses[rid] = Pose2D(base[0], base[1], yaw)
             self.last_seen[rid] = t
+            self.source[rid] = "overhead"
+
+    def set(self, rid: int, pose: Pose2D, t: float, source: str) -> None:
+        """A pose found some other way (e.g. by the robot's own front camera)."""
+        self.poses[rid] = pose
+        self.last_seen[rid] = t
+        self.source[rid] = source
 
     def age(self, rid: int, t: float) -> float:
         return t - self.last_seen[rid]
+
+
+def planar_pose_matrix(x: float, y: float, yaw: float) -> np.ndarray:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([[c, -s, 0, x], [s, c, 0, y], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+
+
+def _project(K: np.ndarray, T_wc: np.ndarray, P: np.ndarray) -> np.ndarray:
+    Pc = (P - T_wc[:3, 3]) @ T_wc[:3, :3]  # world -> camera
+    uv = Pc @ K.T
+    return uv[:, :2] / uv[:, 2:3]
+
+
+class LandmarkMap:
+    """World positions (4 corners each) of markers a robot's front camera can
+    use to find itself.
+
+    A camera 10 cm above the floor can't read flat floor markers more than
+    ~0.6 m away (they're seen almost edge-on), so the house gets a few printed
+    markers taped low on its walls. Nobody measures where: while the ceiling
+    camera tracks a robot, every marker its front camera sees is placed in the
+    world (marker pose in the image + robot pose from above) and averaged over
+    sightings, nearer sightings counting more. The floor markers, whose
+    positions are known, are in the map from the start.
+    """
+
+    MAX_MAP_DIST = 3.0  # m; farther sightings are too noisy to map from
+    MIN_SIGHTINGS = 3
+    MAP_SIGMA = 0.03  # m; how far off a learned marker position may be (fixes are no better than the map)
+
+    def __init__(self, size: float, known: dict[int, np.ndarray] | None = None, ignore: Iterable[int] = ()):
+        self.size = size  # printed size of the wall markers (m)
+        self.known = {i: np.asarray(c, float) for i, c in (known or {}).items()}
+        self.ignore = set(ignore)  # e.g. the robots' own markers: they move
+        self._sum: dict[int, np.ndarray] = {}
+        self._w: dict[int, float] = {}
+        self.sightings: dict[int, int] = {}
+        self._views: dict[int, list] = {}  # id -> [(uv 4x2, K, T_wc, distance)]
+        self._refined: dict[int, np.ndarray] = {}
+        self._refined_at: dict[int, int] = {}
+
+    MAX_VIEWS = 60  # per marker, nearest kept
+
+    def corners(self) -> dict[int, np.ndarray]:
+        out = dict(self.known)
+        for i, w in self._w.items():
+            if self.sightings[i] >= self.MIN_SIGHTINGS:
+                if self._refined_at.get(i, 0) * 1.25 < self.sightings[i]:  # refit when 25 % more sightings came in
+                    self._refined[i] = self._refine_marker(i, self._sum[i] / w)
+                    self._refined_at[i] = self.sightings[i]
+                out[i] = self._refined[i]
+        return out
+
+    def observe(self, detections: dict[int, np.ndarray], K: np.ndarray, T_wc: np.ndarray) -> int:
+        """Add the markers in one front-camera image taken from a known pose."""
+        obj = np.column_stack([marker_corners_local(self.size), np.zeros(4)])
+        added = 0
+        for mid, uv in detections.items():
+            if mid in self.ignore or mid in self.known:
+                continue
+            ok, rvec, tvec = cv2.solvePnP(obj, uv.astype(np.float64), K, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+            if not ok:
+                continue
+            R, _ = cv2.Rodrigues(rvec)
+            Pc = obj @ R.T + tvec.reshape(3)
+            dist = float(np.linalg.norm(Pc.mean(axis=0)))
+            if dist > self.MAX_MAP_DIST:
+                continue
+            Pw = Pc @ T_wc[:3, :3].T + T_wc[:3, 3]
+            w = 1.0 / max(dist, 0.3) ** 2
+            self._sum[mid] = self._sum.get(mid, 0.0) + w * Pw
+            self._w[mid] = self._w.get(mid, 0.0) + w
+            self.sightings[mid] = self.sightings.get(mid, 0) + 1
+            views = self._views.setdefault(mid, [])
+            views.append((uv.astype(np.float64), K, T_wc.copy(), dist))
+            if len(views) > self.MAX_VIEWS:
+                views.sort(key=lambda v: v[3])
+                del views[self.MAX_VIEWS:]
+            added += 1
+        return added
+
+    def _upright_corners(self, q) -> np.ndarray:
+        x, y, z, yaw = q
+        right, up = np.array([-math.sin(yaw), math.cos(yaw), 0.0]), np.array([0.0, 0.0, 1.0])
+        L = marker_corners_local(self.size)
+        return np.array([x, y, z]) + L[:, :1] * right + L[:, 1:] * up
+
+    def _refine_marker(self, mid: int, avg: np.ndarray) -> np.ndarray:
+        """Fit the marker to all its sightings at once (reprojection error).
+        One sighting judges distance poorly; several from different places
+        pin it down. Markers hang upright on walls, so fit x, y, z, facing."""
+        right = (avg[1] - avg[0]) + (avg[2] - avg[3])
+        up = (avg[0] - avg[3]) + (avg[1] - avg[2])
+        if abs(up[2]) < 0.7 * np.linalg.norm(up):  # not upright: keep the plain average
+            return avg
+        q = np.r_[avg.mean(axis=0), math.atan2(-right[0], right[1])]
+        views = self._views[mid]
+
+        def residual(q):
+            P = self._upright_corners(q)
+            return np.concatenate([(_project(K, T, P) - uv).ravel() for uv, K, T, _ in views])
+
+        r = residual(q)
+        for _ in range(20):
+            J = np.empty((len(r), 4))
+            for k, h in enumerate((1e-4, 1e-4, 1e-4, 1e-4)):
+                dq = np.zeros(4)
+                dq[k] = h
+                J[:, k] = (residual(q + dq) - r) / h
+            step = np.linalg.lstsq(J, -r, rcond=None)[0]
+            r_new = residual(q + step)
+            if r_new @ r_new >= r @ r:
+                break
+            q, r = q + step, r_new
+            if np.linalg.norm(step) < 1e-6:
+                break
+        return self._upright_corners(q)
+
+    def locate(self, detections: dict[int, np.ndarray], K: np.ndarray, T_rc: np.ndarray, guess: Pose2D | None = None,
+               max_rms_px: float = 2.5) -> list["Fix"]:
+        """Candidate robot poses from the mapped markers in one front-camera
+        image, best fit first (one marker can fit two ways). The camera's mount
+        on the robot (T_rc) is known and the robot stands on the floor, so only
+        x, y, heading are unknown: solve those 3 directly (fitting all 6 would
+        let noise tilt the robot)."""
+        mapped = self.corners()
+        ids = [i for i in detections if i in mapped and i not in self.ignore]
+        if not ids:
+            return []
+        P = np.concatenate([mapped[i] for i in ids])
+        uv = np.concatenate([detections[i] for i in ids]).astype(np.float64)
+        T_cr = np.linalg.inv(T_rc)
+        starts = []
+        flags = cv2.SOLVEPNP_IPPE if len(ids) == 1 else cv2.SOLVEPNP_SQPNP
+        _, rvecs, tvecs, _ = cv2.solvePnPGeneric(P, uv, K, None, flags=flags)
+        for rvec, tvec in zip(rvecs, tvecs):
+            R, _ = cv2.Rodrigues(rvec)
+            T_cw = np.eye(4)
+            T_cw[:3, :3], T_cw[:3, 3] = R, tvec.reshape(3)
+            T_wr = np.linalg.inv(T_cw) @ T_cr
+            starts.append(np.array([T_wr[0, 3], T_wr[1, 3], math.atan2(T_wr[1, 0], T_wr[0, 0])]))
+        if guess is not None:
+            starts.append(np.array([guess.x, guess.y, guess.yaw]))
+        fixes: list[Fix] = []
+        for p in starts:
+            p, rms, J = self._refine(p, P, uv, K, T_rc)
+            if not np.isfinite(rms) or rms > max_rms_px:
+                continue
+            if any(np.hypot(*(f.vec[:2] - p[:2])) < 0.01 and abs(math.remainder(f.vec[2] - p[2], 2 * math.pi)) < 0.01 for f in fixes):
+                continue
+            # uncertainty: pixel noise through the fit, plus a floor for map error
+            sigma = max(rms, 0.7)
+            cov = sigma**2 * np.linalg.pinv(J.T @ J) + np.diag([self.MAP_SIGMA**2, self.MAP_SIGMA**2, math.radians(1.0) ** 2])
+            fixes.append(Fix(Pose2D(float(p[0]), float(p[1]), float(math.remainder(p[2], 2 * math.pi))), rms, cov, ids))
+        return sorted(fixes, key=lambda f: f.rms)
+
+    @staticmethod
+    def _refine(p, P, uv, K, T_rc, iters: int = 15):
+        """Gauss-Newton on (x, y, yaw), reprojection error in pixels.
+        Returns (pose, rms px, Jacobian)."""
+        def residual(q):
+            T_wc = planar_pose_matrix(*q) @ T_rc
+            Pc_z = ((P - T_wc[:3, 3]) @ T_wc[:3, :3])[:, 2]
+            if np.any(Pc_z < 0.05):  # marker behind the camera: wrong solution
+                return None
+            return (_project(K, T_wc, P) - uv).ravel()
+
+        def jacobian(q, r):
+            J = np.empty((len(r), 3))
+            for k in range(3):
+                dq = np.zeros(3)
+                dq[k] = 1e-5
+                rk = residual(q + dq)
+                if rk is None:
+                    return None
+                J[:, k] = (rk - r) / 1e-5
+            return J
+
+        p = np.asarray(p, float)
+        r = residual(p)
+        if r is None:
+            return p, math.inf, None
+        for _ in range(iters):
+            J = jacobian(p, r)
+            if J is None:
+                return p, math.inf, None
+            step = np.linalg.lstsq(J, -r, rcond=None)[0]
+            q = p + step
+            rq = residual(q)
+            if rq is None:
+                return p, math.inf, None
+            if rq @ rq < r @ r:
+                p, r = q, rq
+            if np.linalg.norm(step) < 1e-6:
+                break
+        J = jacobian(p, r)
+        if J is None:
+            return p, math.inf, None
+        return p, float(np.sqrt(np.mean(np.sum(r.reshape(-1, 2) ** 2, axis=1)))), J
+
+
+@dataclass
+class Fix:
+    """One robot pose found from markers, with its uncertainty (x, y, yaw)."""
+    pose: Pose2D
+    rms: float  # px
+    cov: np.ndarray  # 3x3
+    ids: list[int]
+
+    @property
+    def vec(self) -> np.ndarray:
+        return np.array([self.pose.x, self.pose.y, self.pose.yaw])
+
+
+class PoseFilter:
+    """Kalman filter for one robot's pose while the ceiling camera can't see
+    it: drive it forward with the speeds the robot was told to go (wheels slip,
+    so the uncertainty grows), correct it with front-camera fixes. A fix that
+    doesn't fit the prediction is ignored, unless several in a row agree with
+    each other - then the robot must have been moved (picked up, bumped hard)
+    and the filter starts again from the fixes."""
+
+    GATE = 16.0  # squared Mahalanobis distance (3 dof: ~99.9 %)
+    RESET_AFTER = 4  # consecutive rejected-but-consistent fixes
+
+    def __init__(self, pose: Pose2D, t: float, cov: np.ndarray | None = None):
+        self.x = np.array([pose.x, pose.y, pose.yaw], float)
+        self.P = np.diag([0.005**2, 0.005**2, math.radians(0.5) ** 2]) if cov is None else np.array(cov, float)
+        self.t = t
+        self.rejected: list[Fix] = []
+        self.resets = 0
+
+    @property
+    def pose(self) -> Pose2D:
+        return Pose2D(float(self.x[0]), float(self.x[1]), float(math.remainder(self.x[2], 2 * math.pi)))
+
+    def predict(self, t: float, cmd: tuple[float, float, float]) -> None:
+        dt = max(0.0, t - self.t)
+        self.t = t
+        vx, vy, wz = cmd
+        c, s = math.cos(self.x[2]), math.sin(self.x[2])
+        self.x += np.array([c * vx - s * vy, s * vx + c * vy, wz]) * dt
+        speed = math.hypot(vx, vy)
+        q_pos = (0.003 + 0.15 * speed) ** 2 * dt  # slip: ~15 % of the distance driven, as a random walk
+        q_yaw = (math.radians(0.5) + 0.15 * abs(wz)) ** 2 * dt
+        self.P += np.diag([q_pos, q_pos, q_yaw])
+
+    def _innovation(self, f: Fix):
+        y = f.vec - self.x
+        y[2] = math.remainder(y[2], 2 * math.pi)
+        S = self.P + f.cov
+        return y, S, float(y @ np.linalg.solve(S, y))
+
+    def update(self, fixes: list[Fix]) -> Fix | None:
+        """Use the candidate that fits the prediction best. Returns it, or None
+        if none fits (or the filter just restarted from the fixes)."""
+        if not fixes:
+            return None
+        scored = [(self._innovation(f), f) for f in fixes]
+        (y, S, d2), f = min(scored, key=lambda a: a[0][2])
+        if d2 > self.GATE:
+            best = fixes[0]
+            if self.rejected and np.hypot(*(self.rejected[-1].vec[:2] - best.vec[:2])) > 0.15:
+                self.rejected = []
+            self.rejected.append(best)
+            if len(self.rejected) >= self.RESET_AFTER:
+                self.x, self.P = best.vec.copy(), best.cov + np.diag([0.02**2, 0.02**2, math.radians(2) ** 2])
+                self.rejected, self.resets = [], self.resets + 1
+            return None
+        self.rejected = []
+        Kg = self.P @ np.linalg.inv(S)
+        self.x = self.x + Kg @ y
+        self.P = (np.eye(3) - Kg) @ self.P
+        return f
 
 
 @dataclass
