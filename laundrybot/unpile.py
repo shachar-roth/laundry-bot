@@ -28,6 +28,8 @@ class Unpiler(Director):
     DRAG_PAST = 0.30  # pull the grasped point this far past the spot centre
     SPREAD_LIFT = 0.32
     TENSION_N = 0.8  # taut when the anchor robot's sideways pull rises this much
+    TENSION_MIN_PULL = 0.0  # don't judge tautness before backing off this far (m)
+    TENSION_SMOOTH = 1  # average the reading over this many ticks
     PULL_MAX = 0.6  # ... or after this far
     PULL_SPEED = 0.05
     SWEEP = 0.35  # sideways sweep while laying the item down
@@ -40,6 +42,7 @@ class Unpiler(Director):
         self.views: dict[str, ClothObservation] = {}
         self.spot_of: dict[str, int] = {}
         self.history: dict[str, list[float]] = {}  # visible area after each step
+        self.tension_traces: dict[str, list] = {}  # (backed off m, pull rise N) while pulling taut
 
     # ------------------------------------------------------------ perception
     def observe_items(self) -> Task:
@@ -192,15 +195,23 @@ class Unpiler(Director):
         start = self.pose(robots[puller]).xy.copy()
         outward = -self.pose(robots[puller]).heading
         yield from self.wait(0.5)  # let the lifted cloth stop swinging
-        base = np.linalg.norm(robots[anchor].driver.gripper_force()[:2])
-        rise = 0.0
+        readings = []
+        for _ in range(5):
+            readings.append(np.linalg.norm(robots[anchor].driver.gripper_force()[:2]))
+            yield
+        base = float(np.mean(readings))
+        rise, recent, trace = 0.0, [], []
         for _ in range(int(room[puller] / self.PULL_SPEED / CTRL_DT) + 10):
-            rise = np.linalg.norm(robots[anchor].driver.gripper_force()[:2]) - base
-            if rise > self.TENSION_N or np.linalg.norm(self.pose(robots[puller]).xy - start) >= room[puller]:
+            recent = (recent + [np.linalg.norm(robots[anchor].driver.gripper_force()[:2])])[-self.TENSION_SMOOTH:]
+            rise = float(np.mean(recent)) - base
+            moved_now = float(np.linalg.norm(self.pose(robots[puller]).xy - start))
+            trace.append((round(moved_now, 3), round(rise, 2)))
+            if (rise > self.TENSION_N and moved_now >= self.TENSION_MIN_PULL) or moved_now >= room[puller]:
                 break
             self._send_world_velocity(robots[puller], outward * self.PULL_SPEED, 0.0)
             self.stop(robots[anchor])
             yield
+        self.tension_traces.setdefault(name, []).append({"base": round(base, 2), "trace": trace})
         for r in robots:
             self.stop(r)
         moved = np.linalg.norm(self.pose(robots[puller]).xy - start)

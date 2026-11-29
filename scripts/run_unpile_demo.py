@@ -79,6 +79,10 @@ def main() -> int:
 
     camera = SimCamera(world)
     director = Unpiler(camera.K, spec.floor_markers, world.robots, spec.geometry, HUE_RANGES, SPOTS)
+    if args.physics == "newton":
+        # Newton cloth is realistically stiff: fractions of a mm of stretch read
+        # as ~1 N, so smooth the reading and only judge after a real pull.
+        director.TENSION_N, director.TENSION_MIN_PULL, director.TENSION_SMOOTH = 2.5, 0.08, 3
     task = director.unpile()
 
     writer = side = None
@@ -128,6 +132,7 @@ def main() -> int:
             n: {"in_pile": round(p / f, 2), "after": round(a / f, 2)} for n, f, p, a in zip(ITEMS, flat, piled, final)
         },
         "visible_area_history_m2": {n: [round(x, 3) for x in h] for n, h in director.history.items()},
+        "tension_traces": director.tension_traces,
         "events": [f"{t:6.1f}s {m}" for t, m in director.events],
     }
     (args.out / "summary_unpile.json").write_text(json.dumps(summary, indent=2))

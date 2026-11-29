@@ -569,12 +569,31 @@ class Director:
         r = float(np.linalg.norm(corner - self.pose(rs).xy))
         rs.status = "reaching"
         if touch:
-            yield from self.move_arm(rs, r, self.PILE_HOVER_Z)
+            # The camera can't see height: it located the target as if the cloth
+            # lay on the floor. When the fingertip touches fabric higher up, the
+            # real point is elsewhere along the camera's line of sight - re-aim
+            # there and touch again (a depth camera would make this unnecessary).
+            pixel = self.cam.world_to_pixel(np.array([[corner[0], corner[1], 0.006]]))
             z = self.PILE_HOVER_Z
-            while z > self.GRASP_Z and not rs.driver.touching():
-                z = max(self.GRASP_Z, z - 0.006)
-                self.set_tip(rs, r, z)
-                yield
+            yield from self.move_arm(rs, r, z)
+            for attempt in range(3):
+                while z > self.GRASP_Z and not rs.driver.touching():
+                    z = max(self.GRASP_Z, z - 0.006)
+                    self.set_tip(rs, r, z)
+                    yield
+                if z <= 0.02 or attempt == 2:
+                    break
+                seen = self.cam.pixel_to_world(pixel, z=z)[0, :2]
+                if np.linalg.norm(seen - corner) < 0.015:
+                    break
+                self.log(f"{rs.driver.name}: touched fabric {z * 100:.0f} cm up - re-aiming {np.linalg.norm(seen - corner) * 100:.0f} cm")
+                corner = seen
+                z = min(self.PILE_HOVER_Z, z + 0.06)
+                yield from self.move_arm(rs, rs.tip[0], z)
+                yield from self.face_point(rs, corner)
+                r = float(np.linalg.norm(corner - self.pose(rs).xy))
+                yield from self.move_arm(rs, r, z)
+            self.last_touch_z = z
             yield from self.wait(0.2)
             rs.driver.set_gripper(True, depth=0.012)
         else:
@@ -586,7 +605,7 @@ class Director:
         ok = rs.driver.holding()
         rs.status = "holding" if ok else "missed"
         if not ok:
-            self.log(f"{rs.driver.name}: grasp missed at {np.round(corner, 3)} (fingertip closed at height {rs.tip[1]:.3f} m)")
+            self.log(f"{rs.driver.name}: grasp missed at {np.round(corner, 3)} (fingertip closed at height {getattr(self, 'last_touch_z', rs.tip[1]):.3f} m)")
         return ok
 
     def release_and_back_off(self, rs: RobotState, back: float = 0.15) -> Task:
