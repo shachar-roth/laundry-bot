@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from ..geometry import RobotGeometry
+from ..geometry import DEFAULT_GEOMETRY, RobotGeometry
 from ..perception import ARUCO_DICT
 from .garments import PantsSpec, ShirtSpec, TowelSpec  # noqa: F401  (re-exported)
 
@@ -37,7 +37,7 @@ class SceneSpec:
     # chosen vertex of each garment: {garment index: vertex index}.
     dropper_vertices: dict[int, int] | None = None
     robots: list[RobotSpec] = field(default_factory=list)
-    geometry: RobotGeometry = field(default_factory=RobotGeometry)
+    geometry: RobotGeometry = DEFAULT_GEOMETRY
     # Floor markers {id: (x, y, size)} - their positions are "measured" once at install time
     floor_markers: dict[int, tuple[float, float, float]] = field(
         default_factory=lambda: {0: (-1.6, 1.25, 0.16), 1: (1.6, 1.25, 0.16), 2: (1.6, -1.25, 0.16), 3: (-1.6, -1.25, 0.16)}
@@ -107,6 +107,7 @@ def _robot_xml(r: RobotSpec, g: RobotGeometry) -> str:
         for a in (0, 2 * math.pi / 3, 4 * math.pi / 3)
     )
     arm_geom = 'contype="0" conaffinity="0"'
+    rng = lambda r_, default: f"{r_[0]:.4f} {r_[1]:.4f}" if r_ else default
     return f"""
     <body name="{r.name}" pos="{r.x:.4f} {r.y:.4f} 0">  <!-- initial yaw is set through the yaw joint -->
       <joint name="{r.name}_x" type="slide" axis="1 0 0"/>
@@ -120,13 +121,13 @@ def _robot_xml(r: RobotSpec, g: RobotGeometry) -> str:
       <geom type="box" size="0.035 0.035 {(g.mount_z - g.base_height)/2:.4f}" pos="{g.mount_x} 0 {(g.mount_z + g.base_height)/2:.4f}"
             rgba="{c}" {arm_geom} mass="0.2"/>
       <body name="{r.name}_upper" pos="{g.mount_x} 0 {g.mount_z}" gravcomp="1">
-        <joint name="{r.name}_q1" type="hinge" axis="0 -1 0" range="-1.4 2.4" damping="1" armature="0.01"/>
+        <joint name="{r.name}_q1" type="hinge" axis="0 -1 0" range="{rng(g.q1_range, '-1.4 2.4')}" damping="1" armature="0.01"/>
         <geom type="capsule" fromto="0 0 0 {g.l1} 0 0" size="0.018" rgba="{c}" {arm_geom} mass="0.3"/>
         <body name="{r.name}_fore" pos="{g.l1} 0 0" gravcomp="1">
-          <joint name="{r.name}_q2" type="hinge" axis="0 -1 0" range="-3.0 0.6" damping="1" armature="0.01"/>
+          <joint name="{r.name}_q2" type="hinge" axis="0 -1 0" range="{rng(g.q2_range, '-3.0 0.6')}" damping="1" armature="0.01"/>
           <geom type="capsule" fromto="0 0 0 {g.l2} 0 0" size="0.015" rgba="{c}" {arm_geom} mass="0.2"/>
           <body name="{r.name}_wrist" pos="{g.l2} 0 0" gravcomp="1">
-            <joint name="{r.name}_q3" type="hinge" axis="0 -1 0" range="-3.2 3.2" damping="0.5" armature="0.01"/>
+            <joint name="{r.name}_q3" type="hinge" axis="0 -1 0" range="{rng(g.q3_range, '-3.2 3.2')}" damping="0.5" armature="0.01"/>
             <geom type="capsule" fromto="0 0 0 0 0 {-(g.finger - 0.015):.4f}" size="0.011" rgba=".2 .2 .2 1" {arm_geom} mass="0.05"/>
             <body name="{r.name}_tip" pos="0 0 {-g.finger}">
               <geom name="{r.name}_tipgeom" type="sphere" size="0.012" rgba=".2 .9 .2 1" {arm_geom} mass="0.01"/>

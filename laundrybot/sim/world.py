@@ -32,8 +32,10 @@ class SimWorld:
         self.elements = np.concatenate(tris)
         self.element_garment = np.concatenate([np.full(len(t), k) for k, t in enumerate(tris)])
         self.robots = [self.robot_class(self, i, r.name, r.marker_id, spec.geometry, self.rng) for i, r in enumerate(spec.robots)]
+        from ..kinematics import arm_ik_auto
+
         for r in self.robots:
-            r.reset_arm()
+            r.reset_arm(arm_ik_auto(spec.geometry, *spec.geometry.home_tip))
         mujoco.mj_forward(self.model, self.data)
 
     @property

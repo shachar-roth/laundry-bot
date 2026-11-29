@@ -24,7 +24,7 @@ import numpy as np
 
 from .geometry import RobotGeometry
 from .interfaces import RobotDriver
-from .kinematics import arm_ik
+from .kinematics import arm_ik_auto, max_height, max_reach
 from .perception import (
     CameraModel,
     ClothDetector,
@@ -130,6 +130,14 @@ class Director:
         self.bounds = (xy.min(axis=0), xy.max(axis=0))
         self.work_centre = xy.mean(axis=0)
         self.g = geometry
+        # Reach and lift come from the arm itself (cheap arms reach less far):
+        # stand REACH from a grasp point (hand pointing down, 3 cm margin); at
+        # the top of a fold arc tuck the arm in to PEAK_REACH and lift to MAX_LIFT.
+        self.REACH = min(type(self).REACH, max_reach(geometry, self.GRASP_Z) - 0.03)
+        self.PEAK_REACH = min(type(self).PEAK_REACH, self.REACH - 0.05)
+        self.MAX_LIFT = min(type(self).MAX_LIFT, max_height(geometry, self.PEAK_REACH) - 0.03)
+        self.HOME_TIP = tuple(geometry.home_tip)
+        self.V_MAX = min(type(self).V_MAX, geometry.max_speed)
         self.robots = [RobotState(r, np.array(self.HOME_TIP, float)) for r in robots]
         self.tracker = RobotTracker(self.cam, geometry, [r.id for r in self.robots])
         self.cloth_detector = ClothDetector()
@@ -180,7 +188,7 @@ class Director:
 
     # ------------------------------------------------------------------ arm
     def set_tip(self, rs: RobotState, r: float, z: float) -> None:
-        rs.driver.set_arm_joints(arm_ik(self.g, r, z))
+        rs.driver.set_arm_joints(arm_ik_auto(self.g, r, z))
         rs.tip = np.array([r, z])
 
     def move_arm(self, rs: RobotState, r: float, z: float, speed: float = 0.3) -> Task:

@@ -42,6 +42,15 @@ class RobotGeometry:
     l2: float = 0.24  # forearm
     finger: float = 0.08  # wrist joint -> fingertip (kept vertical)
 
+    # Joint limits in this file's convention (q1 = upper-arm elevation from
+    # horizontal, q2/q3 = relative elbow/wrist bends; positive lifts). None = loose.
+    q1_range: tuple[float, float] | None = None
+    q2_range: tuple[float, float] | None = None
+    q3_range: tuple[float, float] | None = None
+    max_speed: float = 0.25  # base, m/s
+    home_tip: tuple[float, float] = (0.45, 0.25)  # arm parked: reach, height
+    name: str = "legacy sim arm"
+
     @property
     def marker_z(self) -> float:
         return self.base_height + 0.002 + self.marker_mast
@@ -52,4 +61,36 @@ class RobotGeometry:
         return math.hypot(self.base_half_length, self.base_half_width)
 
 
-DEFAULT_GEOMETRY = RobotGeometry()
+LEGACY_GEOMETRY = RobotGeometry()
+
+# The real hardware we plan to buy: a TheRobotStudio SO-101 arm on a LeRobot
+# LeKiwi base. Arm numbers are measured from the official MuJoCo model
+# (google-deepmind/mujoco_menagerie robotstudio_so101, derived from
+# TheRobotStudio/SO-ARM100): upper arm 11.6 cm, forearm 13.5 cm, wrist-flex to
+# grasp point 16.1 cm, shoulder-lift axis 11.7 cm above the arm's base plate and
+# 3 cm forward of the pan axis; joint ranges +-100/97/95 deg mapped into our
+# convention (real = offset - ours, see laundrybot/kinematics.py). Base numbers
+# from LeRobot's LeKiwi code (wheel radius 5 cm, wheels 12.5 cm from centre,
+# ~0.23 m/s top speed) and a reseller's 33 x 33 x 12 cm.
+# ESTIMATES, to measure on a real kit: arm plate height on the base (12 cm) and
+# how far forward of the base centre the arm's pan axis sits (8 cm).
+SO101_LEKIWI = RobotGeometry(
+    base_half_length=0.165,
+    base_half_width=0.145,
+    base_height=0.12,
+    marker_size=0.11,
+    marker_offset_x=-0.08,
+    mount_x=0.08 + 0.0304,
+    mount_z=0.12 + 0.1166,
+    l1=0.116,
+    l2=0.135,
+    finger=0.1606,
+    q1_range=(1.3270 - 1.7453, 1.3270 + 1.7453),
+    q2_range=(-1.2885 - 1.69, -1.2885 + 1.69),
+    q3_range=(0.0366 + math.pi / 2 - 1.6581, 0.0366 + math.pi / 2 + 1.6581),
+    max_speed=0.20,
+    home_tip=(0.28, 0.16),
+    name="SO-101 on LeKiwi",
+)
+
+DEFAULT_GEOMETRY = SO101_LEKIWI

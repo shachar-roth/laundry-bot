@@ -15,7 +15,9 @@ import mujoco
 import numpy as np
 
 from .garments import PantsSpec, ShirtSpec, TowelSpec
-from ..geometry import RobotGeometry
+import dataclasses
+
+from ..geometry import SO101_LEKIWI
 from .scene import RobotSpec, SceneSpec
 
 # Each item has its own colour. This stands in for a real "instance
@@ -64,7 +66,7 @@ def pile_scene(seed: int) -> SceneSpec:
         robots=robots,
         # wide lens: robots near the edge are seen from the side, so their marker
         # sits on a 40 cm mast, above the arm and any lifted cloth
-        geometry=RobotGeometry(marker_mast=0.40),
+        geometry=dataclasses.replace(SO101_LEKIWI, marker_mast=0.40),
         floor_markers=FLOOR_MARKERS,
         camera_fovy_deg=90.0,
         camera_res=(1920, 1440),

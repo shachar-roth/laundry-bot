@@ -29,7 +29,7 @@ from laundrybot.sim.world import SimCamera, SimWorld  # noqa: E402
 from laundrybot.viz import draw_overlay  # noqa: E402
 
 
-def make_scene(seed: int, garment: str = "towel", fast: bool = False) -> SceneSpec:
+def make_scene(seed: int, garment: str = "towel", fast: bool = False, robot: str = "so101") -> SceneSpec:
     rng = np.random.default_rng(seed)
     centre = tuple(rng.uniform(-0.1, 0.1, 2))
     if garment == "shirt":  # any orientation: the director has to work out where the collar is
@@ -42,7 +42,9 @@ def make_scene(seed: int, garment: str = "towel", fast: bool = False) -> SceneSp
         RobotSpec("r0", 10, -0.95 + rng.uniform(-0.1, 0.1), -0.8, math.pi / 2 + rng.uniform(-0.5, 0.5)),
         RobotSpec("r1", 11, 0.95 + rng.uniform(-0.1, 0.1), -0.8, math.pi / 2 + rng.uniform(-0.5, 0.5), colour=(0.2, 0.75, 0.3, 1)),
     ]
-    return SceneSpec(garment=item, robots=robots)
+    from laundrybot.geometry import LEGACY_GEOMETRY, SO101_LEKIWI
+
+    return SceneSpec(garment=item, robots=robots, geometry=SO101_LEKIWI if robot == "so101" else LEGACY_GEOMETRY)
 
 
 def footprint_area(xy: np.ndarray) -> float:
@@ -58,11 +60,12 @@ def main() -> int:
     ap.add_argument("--max-time", type=float, default=240.0, help="simulated seconds")
     ap.add_argument("--out", type=Path, default=ROOT / "output")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--robot", choices=["so101", "legacy"], default="so101", help="arm: real SO-101 on LeKiwi, or the earlier oversized sim arm")
     ap.add_argument("--fast", action="store_true", help="no cloth self-collision (~3x faster, layers pass through each other)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    spec = make_scene(args.seed, args.garment, args.fast)
+    spec = make_scene(args.seed, args.garment, args.fast, args.robot)
     world = SimWorld(spec, seed=args.seed)
     camera = SimCamera(world)
     side_view = None if args.no_video else SimCamera(world, "view")
@@ -125,6 +128,7 @@ def main() -> int:
     true_area1 = footprint_area(verts[:, :2])
     summary = {
         "garment": args.garment,
+        "robot": spec.geometry.name,
         "seed": args.seed,
         "success": error is None,
         "error": error,

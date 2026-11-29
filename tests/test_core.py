@@ -6,8 +6,8 @@ os.environ.setdefault("MUJOCO_GL", "osmesa")
 import numpy as np
 import pytest
 
-from laundrybot.geometry import DEFAULT_GEOMETRY as G
-from laundrybot.kinematics import Unreachable, arm_fk, arm_ik
+from laundrybot.geometry import LEGACY_GEOMETRY as G, SO101_LEKIWI
+from laundrybot.kinematics import Unreachable, arm_fk, arm_ik, arm_ik_auto
 from laundrybot.perception import CameraModel, ClothDetector, RobotTracker, detect_markers
 from laundrybot.sim.scene import RobotSpec, SceneSpec, TowelSpec
 from laundrybot.sim.world import SimCamera, SimWorld
@@ -18,6 +18,21 @@ def test_ik_roundtrip(r, z):
     q = arm_ik(G, r, z)
     assert np.allclose(arm_fk(G, q), (r, z), atol=1e-9)
     assert abs(q.sum()) < 1e-9  # finger points straight down
+
+
+@pytest.mark.parametrize("r,z", [(0.32, 0.006), (0.28, 0.16), (0.22, 0.05)])
+def test_so101_ik_roundtrip_hand_down(r, z):
+    q = arm_ik(SO101_LEKIWI, r, z)
+    assert np.allclose(arm_fk(SO101_LEKIWI, q), (r, z), atol=1e-9)
+    for qi, rng in zip(q, (SO101_LEKIWI.q1_range, SO101_LEKIWI.q2_range, SO101_LEKIWI.q3_range)):
+        assert rng[0] - 1e-9 <= qi <= rng[1] + 1e-9
+
+
+def test_so101_lifts_high_by_tilting_the_hand():
+    with pytest.raises(Unreachable):
+        arm_ik(SO101_LEKIWI, 0.27, 0.40)  # hand pointing down can't get that high
+    q = arm_ik_auto(SO101_LEKIWI, 0.27, 0.40)
+    assert np.allclose(arm_fk(SO101_LEKIWI, q), (0.27, 0.40), atol=1e-9)
 
 
 def test_ik_unreachable():
