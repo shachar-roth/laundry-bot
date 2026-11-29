@@ -140,6 +140,7 @@ def main() -> int:
         "final_size_m": [round(2 * final.half_long, 3), round(2 * final.half_short, 3)] if final is not None else None,
         "max_cloth_height_m": round(float(verts[:, 2].max()), 3),
         "camera_reprojection_error_px": director.cam.reprojection_error_px,
+        "wrist_corrections_cm": [round(100 * x, 1) for x in director.wrist_corrections],
         "tracking_error_mm": {"mean": round(1000 * float(np.mean(track_err)), 2), "max": round(1000 * float(np.max(track_err)), 2)},
         "heading_error_deg": {"mean": round(math.degrees(float(np.mean(track_yaw_err))), 2), "max": round(math.degrees(float(np.max(track_yaw_err))), 2)},
         "events": [f"{t:6.1f}s {m}" for t, m in director.events],

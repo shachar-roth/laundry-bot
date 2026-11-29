@@ -134,6 +134,7 @@ def main() -> int:
         },
         "visible_area_history_m2": {n: [round(x, 3) for x in h] for n, h in director.history.items()},
         "tension_traces": director.tension_traces,
+        "wrist_corrections_cm": [round(100 * x, 1) for x in director.wrist_corrections],
         "events": [f"{t:6.1f}s {m}" for t, m in director.events],
     }
     (args.out / "summary_unpile.json").write_text(json.dumps(summary, indent=2))

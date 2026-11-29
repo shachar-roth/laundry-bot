@@ -52,6 +52,15 @@ class SimWorld:
     def vertex_positions(self) -> np.ndarray:
         return self.data.xpos[self.vertex_body_ids].copy()
 
+    def render_camera(self, name: str, width: int, height: int) -> np.ndarray:
+        """RGB image from a named MuJoCo camera (renderers cached per size)."""
+        cache = self.__dict__.setdefault("_renderers", {})
+        if (width, height) not in cache:
+            cache[(width, height)] = mujoco.Renderer(self.model, height, width)
+        r = cache[(width, height)]
+        r.update_scene(self.data, camera=name)
+        return r.render()
+
     def set_vertex_positions(self, positions: np.ndarray) -> None:
         """Place every cloth vertex (global numbering) - e.g. to draw cloth that
         another simulator (Newton) computed. Each vertex body has 3 slide joints."""
@@ -194,6 +203,32 @@ class SimRobot:
 
     def holding(self) -> bool:
         return bool(self.world.data.eq_active[self._eq_ids].any())
+
+    WRIST_RES = (480, 640)  # (W, H), as LeRobot's LeKiwi config
+    FRONT_RES = (640, 480)
+
+    def _camera(self, cam: str, size: tuple[int, int]):
+        """(RGB image, 3x3 intrinsics, 4x4 camera pose in the robot frame, OpenCV axes).
+        A real robot knows the pose from its joint encoders and the fixed mount."""
+        m, d = self.world.model, self.world.data
+        W, H = size
+        img = self.world.render_camera(cam, W, H)
+        cid = m.camera(cam).id
+        f = (H / 2) / math.tan(math.radians(m.cam_fovy[cid]) / 2)
+        K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1.0]])
+        T_wc = np.eye(4)
+        T_wc[:3, :3] = d.cam_xmat[cid].reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])  # MuJoCo -> OpenCV axes
+        T_wc[:3, 3] = d.cam_xpos[cid]
+        p = self.true_pose()
+        c, s = math.cos(p.yaw), math.sin(p.yaw)
+        T_wr = np.array([[c, -s, 0, p.x], [s, c, 0, p.y], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+        return img, K, np.linalg.inv(T_wr) @ T_wc
+
+    def wrist_camera(self):
+        return self._camera(f"{self.name}_wrist_cam", self.WRIST_RES)
+
+    def front_camera(self):
+        return self._camera(f"{self.name}_front_cam", self.FRONT_RES)
 
     # ----- simulation internals -----
     def reset_arm(self, q=(1.24, -1.48, 0.24)) -> None:

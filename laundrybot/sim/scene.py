@@ -120,6 +120,8 @@ def _robot_xml(r: RobotSpec, g: RobotGeometry) -> str:
       {marker}
       <geom type="box" size="0.035 0.035 {(g.mount_z - g.base_height)/2:.4f}" pos="{g.mount_x} 0 {(g.mount_z + g.base_height)/2:.4f}"
             rgba="{c}" {arm_geom} mass="0.2"/>
+      <!-- front camera (LeKiwi standard: 640x480): front edge of the base, looking ahead, 20 deg down -->
+      <camera name="{r.name}_front_cam" pos="{g.base_half_length:.3f} 0 {g.base_height:.3f}" xyaxes="0 -1 0 0.342 0 0.940" fovy="58"/>
       <body name="{r.name}_upper" pos="{g.mount_x} 0 {g.mount_z}" gravcomp="1">
         <joint name="{r.name}_q1" type="hinge" axis="0 -1 0" range="{rng(g.q1_range, '-1.4 2.4')}" damping="1" armature="0.01"/>
         <geom type="capsule" fromto="0 0 0 {g.l1} 0 0" size="0.018" rgba="{c}" {arm_geom} mass="0.3"/>
@@ -127,6 +129,9 @@ def _robot_xml(r: RobotSpec, g: RobotGeometry) -> str:
           <joint name="{r.name}_q2" type="hinge" axis="0 -1 0" range="{rng(g.q2_range, '-3.0 0.6')}" damping="1" armature="0.01"/>
           <geom type="capsule" fromto="0 0 0 {g.l2} 0 0" size="0.015" rgba="{c}" {arm_geom} mass="0.2"/>
           <body name="{r.name}_wrist" pos="{g.l2} 0 0" gravcomp="1">
+            <!-- wrist camera (LeKiwi standard: 480x640 portrait): behind the finger, looking along the hand,
+                 image "up" = toward the fingertip's forward side -->
+            <camera name="{r.name}_wrist_cam" pos="-0.035 0 -0.03" xyaxes="0 -1 0 1 0 0" fovy="70"/>
             <joint name="{r.name}_q3" type="hinge" axis="0 -1 0" range="{rng(g.q3_range, '-3.2 3.2')}" damping="0.5" armature="0.01"/>
             <geom type="capsule" fromto="0 0 0 0 0 {-(g.finger - 0.015):.4f}" size="0.011" rgba=".2 .2 .2 1" {arm_geom} mass="0.05"/>
             <body name="{r.name}_tip" pos="0 0 {-g.finger}">

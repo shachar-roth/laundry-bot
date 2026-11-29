@@ -105,7 +105,7 @@ class Unpiler(Director):
             *(self.park_away(o, [stage, end, (stage + end) / 2]) for o in other),
             self.drive_to(rs, Pose2D(stage[0], stage[1], facing), avoid_robots=other),
         )
-        ok = yield from self.pick(rs, grab, inset=0.0, touch=True)
+        ok = yield from self.pick(rs, grab, inset=0.0, touch=True, refine="inside", detector=self.detectors[name])
         if not ok:
             self.log(f"{name}: missed the grasp")
             yield from self.release_and_back_off(rs)
@@ -160,7 +160,7 @@ class Unpiler(Director):
             return [p1, p2], [Pose2D(s[0], s[1], f) for s, f in zip(stages, facings)], best[1]
         return None
 
-    def spread_once(self, name: str) -> Task:
+    def spread_once(self, name: str, refine: str = "inside") -> Task:
         v = self.focus(name)
         plan = self.plan_spread(v)
         if plan is None:
@@ -175,7 +175,8 @@ class Unpiler(Director):
         self.keypoints = {"grab 1": grabs[0], "grab 2": grabs[1]}
         self.fold_line = (grabs[0], grabs[1])
         yield from self.drive_all(list(zip(robots, stages)))
-        ok = yield from parallel(*(self.pick(r, g, inset=0.0, touch=True) for r, g in zip(robots, grabs)))
+        ok = yield from parallel(*(self.pick(r, g, inset=0.0, touch=True, refine=refine, detector=self.detectors[name])
+                                   for r, g in zip(robots, grabs)))
         if not all(ok):
             self.log(f"{name}: spread grasp failed {ok}")
             yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))

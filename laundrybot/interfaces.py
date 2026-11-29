@@ -56,6 +56,16 @@ class RobotDriver(Protocol):
         (real arms: estimated from the servos' reported load)."""
         ...
 
+    def wrist_camera(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(RGB image, 3x3 intrinsics, 4x4 pose of the camera in the robot frame,
+        OpenCV axes: x right, y down, z forward). The pose comes from the arm's
+        joint encoders and the camera's fixed mount on the wrist."""
+        ...
+
+    def front_camera(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Same, for the camera on the front of the base (fixed pose)."""
+        ...
+
     def holding(self) -> bool:
         """True if the gripper closed on something (real grippers sense this
         from the jaw opening / motor current)."""

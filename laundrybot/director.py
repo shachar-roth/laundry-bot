@@ -148,6 +148,7 @@ class Director:
         self.shirt = None  # (centre-line h, fold offset L) once a shirt is seen
         self.fold_line: tuple[np.ndarray, np.ndarray] | None = None  # for drawing
         self.keypoints: dict[str, np.ndarray] = {}
+        self.wrist_corrections: list[float] = []  # how far the wrist camera moved each grasp (m)
         self.image: np.ndarray | None = None
         self.detections: dict[int, np.ndarray] = {}
         self.t = 0.0
@@ -562,8 +563,103 @@ class Director:
 
     # ---------------------------------------------------------- manipulation
     PILE_HOVER_Z = 0.22
+    LOOK_Z = 0.12  # fingertip height while the wrist camera checks the grasp spot
 
-    def pick(self, rs: RobotState, corner: np.ndarray, inset: float = 0.015, touch: bool = False) -> Task:
+    # ---------------------------------------------------------- wrist camera
+    def _cam_world(self, rs: RobotState, T_rc: np.ndarray) -> np.ndarray:
+        p = self.pose(rs)
+        c, s = math.cos(p.yaw), math.sin(p.yaw)
+        T_wr = np.array([[c, -s, 0, p.x], [s, c, 0, p.y], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+        return T_wr @ T_rc
+
+    @staticmethod
+    def _to_pixel(K, T_wc, P):
+        pc = np.linalg.inv(T_wc) @ np.r_[P, 1.0]
+        if pc[2] <= 0.02:
+            return None, None
+        return (K @ (pc[:3] / pc[2]))[:2], pc[2]
+
+    @staticmethod
+    def _to_floor(K, T_wc, uv, z):
+        ray = T_wc[:3, :3] @ (np.linalg.inv(K) @ np.array([uv[0], uv[1], 1.0]))
+        o = T_wc[:3, 3]
+        return o + ray * ((z - o[2]) / ray[2])
+
+    def wrist_refine(self, rs: RobotState, target: np.ndarray, detector: ClothDetector, mode: str = "inside",
+                     inset: float = 0.015, z_est: float = 0.006) -> Task:
+        """Look at the grasp spot with the wrist camera and correct the aim:
+        mode "inside" - nearest point at least `inset` inside the fabric;
+        mode "corner" - nearest real corner of the fabric, then `inset` inside it.
+        Returns the corrected target (world xy)."""
+        cam = getattr(rs.driver, "wrist_camera", None)
+        if cam is None:
+            return target
+        for _ in range(2):
+            yield from self.wait(0.2)  # a fresh, steady image
+            img, K, T_rc = cam()
+            T_wc = self._cam_world(rs, T_rc)
+            uv, depth = self._to_pixel(K, T_wc, np.r_[target, z_est])
+            if uv is None:
+                return target
+            mask = detector.mask(img)
+            if mask.sum() < 255 * 200:
+                self.log(f"{rs.driver.name}: wrist camera sees no fabric at the grasp spot")
+                return target
+            px_per_m = K[0, 0] / depth
+            pick = None
+            if mode == "corner":
+                pick = self._nearest_corner(mask, uv, inset * px_per_m, 0.08 * px_per_m)
+            if pick is None:
+                dist = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+                ys, xs = np.nonzero(dist >= inset * px_per_m)
+                if not len(xs):
+                    ys, xs = np.nonzero(mask)
+                i = int(np.argmin((xs - uv[0]) ** 2 + (ys - uv[1]) ** 2))
+                pick = np.array([xs[i], ys[i]], float)
+            new = self._to_floor(K, T_wc, pick, z_est)[:2]
+            shift = float(np.linalg.norm(new - target))
+            self.wrist_corrections.append(round(shift, 4))
+            if shift > 0.003:
+                self.log(f"{rs.driver.name}: wrist camera moved the grasp {shift * 100:.1f} cm ({mode})")
+            target = new
+            if shift < 0.01:
+                break
+            yield from self.face_point(rs, target)
+            yield from self.move_arm(rs, float(np.linalg.norm(target - self.pose(rs).xy)), self.LOOK_Z)
+        return target
+
+    @staticmethod
+    def _nearest_corner(mask, uv, inset_px, radius_px):
+        """Nearest convex corner of the fabric outline (interior angle < 135 deg),
+        moved inset_px inside along its bisector."""
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        best, best_d = None, radius_px
+        for cnt in contours:
+            if cv2.contourArea(cnt) < 400:
+                continue
+            poly = cv2.approxPolyDP(cnt, max(2.0, inset_px * 0.6), True).reshape(-1, 2).astype(float)
+            n = len(poly)
+            if n < 3:
+                continue
+            for k in range(n):
+                v, a, b = poly[k], poly[k - 1], poly[(k + 1) % n]
+                ea, eb = (a - v) / (np.linalg.norm(a - v) + 1e-9), (b - v) / (np.linalg.norm(b - v) + 1e-9)
+                if math.degrees(math.acos(np.clip(ea @ eb, -1, 1))) > 135:
+                    continue
+                bis = ea + eb
+                if np.linalg.norm(bis) < 1e-6:
+                    continue
+                p = v + bis / np.linalg.norm(bis) * inset_px
+                x, y = int(round(p[0])), int(round(p[1]))
+                if not (0 <= y < mask.shape[0] and 0 <= x < mask.shape[1]) or not mask[y, x]:
+                    continue  # bisector points out of the fabric: not a convex corner
+                d = float(np.linalg.norm(v - uv))
+                if d < best_d:
+                    best, best_d = p, d
+        return best
+
+    def pick(self, rs: RobotState, corner: np.ndarray, inset: float = 0.015, touch: bool = False,
+             refine: str | None = "inside", detector: ClothDetector | None = None) -> Task:
         """Grasp near a corner. We aim `inset` metres inside the cloth: aiming at
         the exact edge risks closing on bare floor.
 
@@ -575,6 +671,13 @@ class Director:
         rs.status = "aiming"
         yield from self.face_point(rs, corner)
         r = float(np.linalg.norm(corner - self.pose(rs).xy))
+        detector = detector or self.cloth_detector
+        if refine and getattr(rs.driver, "wrist_camera", None) is not None:
+            rs.status = "looking (wrist camera)"
+            yield from self.move_arm(rs, r, self.LOOK_Z)
+            corner = yield from self.wrist_refine(rs, corner, detector, refine)
+            yield from self.face_point(rs, corner)
+            r = float(np.linalg.norm(corner - self.pose(rs).xy))
         rs.status = "reaching"
         if touch:
             # The camera can't see height: it located the target as if the cloth
@@ -680,7 +783,7 @@ class Director:
             self.phase = f"{label}: robots to start positions"
             yield from self.drive_all([(a.robot, a.stage) for a in plan])
             self.phase = f"{label}: grasping"
-            ok = yield from parallel(*(self.pick(a.robot, a.grab, inset=0.015 * attempt) for a in plan))
+            ok = yield from parallel(*(self.pick(a.robot, a.grab, inset=0.015 * attempt, refine="corner") for a in plan))
             if all(ok):
                 self.phase = f"{label}: folding"
                 yield from self.carry(plan)
