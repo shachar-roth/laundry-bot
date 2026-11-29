@@ -49,6 +49,21 @@ class SimWorld:
     def vertex_positions(self) -> np.ndarray:
         return self.data.xpos[self.vertex_body_ids].copy()
 
+    def set_vertex_positions(self, positions: np.ndarray) -> None:
+        """Place every cloth vertex (global numbering) - e.g. to draw cloth that
+        another simulator (Newton) computed. Each vertex body has 3 slide joints."""
+        m, d = self.model, self.data
+        adr = m.jnt_qposadr[m.body_jntadr[self.vertex_body_ids]]
+        rel = np.asarray(positions) - m.body_pos[self.vertex_body_ids]
+        for k in range(3):
+            d.qpos[adr + k] = rel[:, k]
+        d.qvel[:] = 0
+        mujoco.mj_forward(m, d)
+
+    def garment_triangles(self, k: int) -> np.ndarray:
+        """Triangles of garment k, with vertex indices local to that garment."""
+        return self.elements[self.element_garment == k] - self.garment_slices[k].start
+
 
 class SimCamera:
     """The overhead camera. Implements interfaces.Camera."""
