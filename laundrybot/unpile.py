@@ -38,7 +38,7 @@ class Unpiler(Director):
     SWEEP = 0.35  # sideways sweep while laying the item down
     MAX_SPREADS = 4
     NO_GAIN_PATIENCE = 2  # stop after this many spreads in a row that didn't help
-    SPREAD_STRATEGY = "diagonal"  # or "edge" (see edge_spread_once)
+    SPREAD_STRATEGY = "edge"  # or "diagonal"; edge won 13 of 15 crumpled garments (README, spreading)
     EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
     EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
     EDGE_STRAIGHTEN = 0.25  # max pull along the edge to straighten it

@@ -197,6 +197,35 @@ contact 1e4 - fabric stays within ~0.5% of its rest shape, nothing sinks into
 the floor. Stiffer cloth (1e5) pushes points up to 2 cm through the floor.
 Results land in `output/cloud/<run>/comparison.png`.
 
+### Spreading a crumpled garment flat (strategies compared on the GPU)
+
+```bash
+python scripts/cloud/runpod_launch.py run spread_eval --args "--seeds 0 1 2 3 4 --workers 8" --max-minutes 150   # ~75 min, ~$0.36
+```
+
+Each trial crumples one garment (Newton cloth, dropped from a random point),
+then two robots try to spread it flat; "flat" = floor area covered / area
+laid out perfectly. Both strategies start from the same crumple.
+
+- **diagonal** (old): grab two far-apart points and pull apart. Pulling the
+  fabric taut turns it into a rope, and laying it down often undoes the gain.
+- **edge** (new, default): find two neighbouring corners of one edge (outline
+  from the ceiling camera, corner confirmed by the wrist camera), lift,
+  pull the edge straight, then both robots back away together so the rest of
+  the fabric unrolls behind it, toward where the garment belongs.
+
+| strategy | towel | shirt | pants | all (15 trials) |
+|---|---|---|---|---|
+| start | 0.25 | 0.22 | 0.31 | 0.26 |
+| diagonal, final | 0.37 | 0.27 | 0.46 | 0.37 |
+| **edge, final** | **0.78** | **0.46** | **0.54** | **0.59** |
+
+Edge finished higher on 13 of 15 garments. Towels get close to flat (up to
+0.97); shirts and pants are still only about half flat: sleeves and legs stay
+folded under, which an outline seen from above can't reveal. Next: pick edges
+using the wrist camera's close-up (where's a hidden fold?), and learn the
+choice from many such trials.
+
 ### Staying in view
 
 The floor markers also mark out the robots' work area: robots never plan to
