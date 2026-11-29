@@ -62,6 +62,13 @@ class RobotDriver(Protocol):
         joint encoders and the camera's fixed mount on the wrist."""
         ...
 
+    def wrist_depth(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Optional. (HxW depth in metres along the optical axis, NaN = unknown,
+        intrinsics, camera pose in the robot frame) for the wrist camera. No
+        depth sensor needed: software makes it from a few wrist images taken
+        from known arm poses (stereo), or with a learned depth model."""
+        ...
+
     def front_camera(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Same, for the camera on the front of the base (fixed pose)."""
         ...

@@ -211,3 +211,29 @@ def test_pose_filter_ignores_a_bad_fix_and_restarts_when_moved():
     for _ in range(PoseFilter.RESET_AFTER):
         f.update([Fix(Pose2D(-0.7, 0.55, -2.4), 0.3, cov, [28])])
     assert f.resets == 1 and math.hypot(f.pose.x + 0.7, f.pose.y - 0.55) < 0.01
+
+
+def test_height_map_finds_a_double_layer_and_edge_features_see_it():
+    from laundrybot.spreading import HeightMap, edge_features
+
+    # camera 0.4 m above the floor looking straight down (OpenCV axes)
+    K = np.array([[400.0, 0, 200], [0, 400.0, 200], [0, 0, 1]])
+    T_wc = np.eye(4)
+    T_wc[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T_wc[:3, 3] = [0.0, 0.0, 0.4]
+    v, u = np.mgrid[0:400, 0:400]
+    x, y = (u - 200) / 400 * 0.4, -(v - 200) / 400 * 0.4  # floor coords seen by each pixel (approx at z=0)
+    fabric = (np.abs(x) < 0.15) & (np.abs(y) < 0.15)
+    top = np.where(fabric & (x > 0.05), 0.016, 0.008)  # a strip folded over on the +x side
+    depth = (0.4 - top).astype(np.float32)
+    hm = HeightMap(np.array([-0.2, -0.2]), np.array([0.2, 0.2]))
+    hm.add(depth, K, T_wc, fabric.astype(np.uint8) * 255)
+    ex = hm.excess()
+    assert abs(np.nanmedian(hm.sample(np.array([[0.1, 0.0], [0.1, 0.05]]), ex)) - 0.008) < 0.0015
+    assert abs(np.nanmedian(hm.sample(np.array([[-0.1, 0.0], [-0.1, 0.05]]), ex))) < 0.0015
+    g = np.mgrid[-0.13:0.13:0.01, -0.13:0.13:0.01].reshape(2, -1).T
+    outline = np.array([[-0.15, -0.15], [0.15, -0.15], [0.15, 0.15], [-0.15, 0.15]])
+    kw = dict(inner=g, outline=outline, area=0.09, pieces=1, home=np.zeros(2), corner_angles=(90, 90), hm=hm)
+    folded_edge = edge_features([0.15, -0.15], [0.15, 0.15], [-1, 0], **kw)
+    plain_edge = edge_features([-0.15, -0.15], [-0.15, 0.15], [1, 0], **kw)
+    assert folded_edge["thick_band"] > 0.8 and plain_edge["thick_band"] < 0.2

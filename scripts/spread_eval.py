@@ -23,10 +23,14 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--items", nargs="+", default=["towel", "shirt", "pants"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    ap.add_argument("--seed-range", type=int, nargs=2, default=None, metavar=("FIRST", "LAST"), help="instead of --seeds")
+    ap.add_argument("--trial-args", default="", help='extra arguments for each trial, e.g. "--model edge_scorer.json"')
     ap.add_argument("--strategies", nargs="+", default=["diagonal", "edge"])
     ap.add_argument("--workers", type=int, default=4, help="trials running at once on the GPU")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.seed_range:
+        args.seeds = list(range(args.seed_range[0], args.seed_range[1] + 1))
     trials = [(i, s, st) for i in args.items for s in args.seeds for st in args.strategies]
     t0 = time.time()
 
@@ -34,7 +38,7 @@ def main() -> int:
         item, seed, strategy = trial
         log = args.out / f"{item}_s{seed}_{strategy}.log"
         cmd = [sys.executable, "-m", "laundrybot.eval.spread_run", "--item", item, "--seed", str(seed),
-               "--strategy", strategy, "--out", str(args.out / "trials")]
+               "--strategy", strategy, "--out", str(args.out / "trials")] + args.trial_args.split()
         with open(log, "w") as f:
             code = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
         res_file = args.out / "trials" / f"{item}_s{seed}_{strategy}.json"

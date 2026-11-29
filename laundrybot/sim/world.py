@@ -72,6 +72,17 @@ class SimWorld:
         d.qvel[:] = 0
         mujoco.mj_forward(m, d)
 
+    def render_depth(self, name: str, width: int, height: int) -> np.ndarray:
+        """Depth image (metres along the camera axis) from a named camera."""
+        cache = self.__dict__.setdefault("_depth_renderers", {})
+        if (width, height) not in cache:
+            r = mujoco.Renderer(self.model, height, width)
+            r.enable_depth_rendering()
+            cache[(width, height)] = r
+        r = cache[(width, height)]
+        r.update_scene(self.data, camera=name)
+        return r.render().copy()
+
     def garment_triangles(self, k: int) -> np.ndarray:
         """Triangles of garment k, with vertex indices local to that garment."""
         return self.elements[self.element_garment == k] - self.garment_slices[k].start
@@ -226,6 +237,21 @@ class SimRobot:
 
     def wrist_camera(self):
         return self._camera(f"{self.name}_wrist_cam", self.WRIST_RES)
+
+    def wrist_depth(self, noise: float = 0.0015, dropout: float = 0.02):
+        """(depth image in metres, K, camera pose in the robot frame) for the
+        wrist camera. A cheap RGB wrist camera has no depth sensor: on the real
+        robot this comes from software - two or three wrist images taken a few
+        cm apart (the arm encoders give the exact baseline) matched by stereo,
+        or a learned depth model. The sim stands in with the renderer's depth
+        plus noise and missing pixels, which is what such software delivers."""
+        _, K, T = self._camera(f"{self.name}_wrist_cam", self.WRIST_RES)
+        W, H = self.WRIST_RES
+        depth = self.world.render_depth(f"{self.name}_wrist_cam", W, H)
+        rng = self.__dict__.setdefault("_depth_rng", np.random.default_rng(hash(self.name) % 2**32))
+        depth = depth + rng.normal(0.0, noise, depth.shape) * depth / 0.3  # stereo error grows with distance
+        depth[rng.random(depth.shape) < dropout] = np.nan
+        return depth.astype(np.float32), K, T
 
     def front_camera(self):
         return self._camera(f"{self.name}_front_cam", self.FRONT_RES)

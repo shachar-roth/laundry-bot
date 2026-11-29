@@ -21,7 +21,9 @@ import cv2
 import numpy as np
 
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
+from .kinematics import Unreachable, arm_ik
 from .perception import ClothDetector, ClothObservation
+from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features
 
 
 class Unpiler(Director):
@@ -39,6 +41,8 @@ class Unpiler(Director):
     MAX_SPREADS = 4
     NO_GAIN_PATIENCE = 2  # stop after this many spreads in a row that didn't help
     SPREAD_STRATEGY = "edge"  # or "diagonal"; edge won 13 of 15 crumpled garments (README, spreading)
+    # also "edge-learned" (wrist survey + learned scorer) and "edge-explore" (data collection)
+    EXPLORE = 0.5  # edge-explore: chance of a random candidate instead of the hand-written pick
     EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
     EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
     EDGE_STRAIGHTEN = 0.25  # max pull along the edge to straighten it
@@ -52,6 +56,10 @@ class Unpiler(Director):
         self.history: dict[str, list[float]] = {}  # visible area after each step
         self.tension_traces: dict[str, list] = {}  # (backed off m, pull rise N) while pulling taut
         self.on_spread = None  # optional callback(name) after every spread attempt (evaluation)
+        self.spread_log: list[dict] = []  # one entry per edge spread: strategy, features of the chosen edge...
+        self.height_maps: list = []  # (name, HeightMap) from wrist surveys
+        self.scorer: EdgeScorer | None = None
+        self.rng = np.random.default_rng(0)
 
     # ------------------------------------------------------------ perception
     def observe_items(self) -> Task:
@@ -258,35 +266,35 @@ class Unpiler(Director):
         self.log(f"{name}: {puller.driver.name} pulled {moved:.2f} m until {'taut' if taut else 'out of room'}")
 
     # ------------------------------------------------------- edge strategy
-    def plan_edge_spread(self, v: ClothObservation, home: np.ndarray | None = None):
-        """Two neighbouring corners of the visible outline that form an edge with
-        most of the fabric on one side. Returns (grabs, stages, n) where n points
-        from the edge toward the bulk of the fabric, or None. The fabric moves
-        toward -n by about EDGE_DRAG, so edges that pull it toward `home` (where
-        it should end up) are preferred; otherwise it wanders off with every try."""
+    def edge_candidates(self, v: ClothObservation, home: np.ndarray | None = None) -> list[dict]:
+        """Every pair of neighbouring outline corners that could be spread by:
+        two corners of one edge with most of the fabric on one side, room for
+        both robots to stand and back away. Each: grabs, stages, n (from the
+        edge toward the bulk; the fabric moves toward -n), the hand-written
+        score, and features for the learned scorer."""
         if v.inner_points is None or len(v.inner_points) < 20:
-            return None
+            return []
         outline = max(v.piece_outlines or [v.outline], key=len)
         poly = cv2.approxPolyDP((outline * 1000).astype(np.float32).reshape(-1, 1, 2), 25.0, True).reshape(-1, 2) / 1000.0
         if len(poly) < 3:
-            return None
+            return []
         signed = 0.5 * np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1])
         corners = []
         for k in range(len(poly)):
             a, b, c = poly[k - 1], poly[k], poly[(k + 1) % len(poly)]
-            ea, ec = a - b, c - b
-            ang = math.degrees(math.acos(np.clip(ea @ ec / (np.linalg.norm(ea) * np.linalg.norm(ec) + 1e-9), -1, 1)))
+            ang = corner_angle(a, b, c)
             convex = np.sign((b - a)[0] * (c - b)[1] - (b - a)[1] * (c - b)[0]) == np.sign(signed)
             if convex and ang < 140:
-                corners.append(b)
+                corners.append((b, ang))
         if len(corners) < 2:
-            corners = list(poly)
+            corners = [(poly[k], corner_angle(poly[k - 1], poly[k], poly[(k + 1) % len(poly)])) for k in range(len(poly))]
         inner = v.inner_points
         centre = inner.mean(axis=0)
         sep_min = 2 * self.g.footprint_radius + 0.06
-        best = None
+        out = []
         for i, j in itertools.combinations(range(len(corners)), 2):
-            pi, pj = np.asarray(corners[i]), np.asarray(corners[j])
+            (pi, ai), (pj, aj) = corners[i], corners[j]
+            pi, pj = np.asarray(pi), np.asarray(pj)
             d = float(np.linalg.norm(pj - pi))
             if not 0.18 <= d <= 0.8:
                 continue
@@ -316,19 +324,107 @@ class Unpiler(Director):
                 to_home = home - centre
                 if np.linalg.norm(to_home) > 0.1:
                     score *= 1.0 + 0.6 * float(-n @ to_home) / float(np.linalg.norm(to_home))
-            if best is None or score > best[0]:
-                stages = [Pose2D(si[0], si[1], math.atan2(ni[1], ni[0])), Pose2D(sj[0], sj[1], math.atan2(nj[1], nj[0]))]
-                best = (score, [pi, pj], stages, n)
-        return None if best is None else best[1:]
+            stages = [Pose2D(si[0], si[1], math.atan2(ni[1], ni[0])), Pose2D(sj[0], sj[1], math.atan2(nj[1], nj[0]))]
+            out.append({"grabs": [pi, pj], "stages": stages, "n": n, "score": score, "angles": (ai, aj)})
+        return sorted(out, key=lambda c: -c["score"])
+
+    def plan_edge_spread(self, v: ClothObservation, home: np.ndarray | None = None):
+        """The hand-written choice: the longest edge with the most fabric
+        behind it, preferring to pull the fabric toward `home`. (grabs, stages, n) or None."""
+        cands = self.edge_candidates(v, home)
+        return None if not cands else (cands[0]["grabs"], cands[0]["stages"], cands[0]["n"])
+
+    # ---------------------------------------------------------- wrist survey
+    SURVEY_REACH, SURVEY_HAND = 0.25, math.radians(-60)  # arm high, hand tilted: wrist camera sees ~0.1-0.9 m ahead
+    SURVEY_DIST = 0.45  # base centre -> garment centre
+
+    def survey(self, name: str, v: ClothObservation) -> Task:
+        """Both robots look down at the garment with their wrist cameras from
+        opposite sides; their depth images make a height map of the fabric."""
+        robots = [r for r in self.robots[:2] if hasattr(r.driver, "wrist_depth")]
+        if not robots:
+            return None
+        centre = v.inner_points.mean(axis=0) if v.inner_points is not None else v.centre
+        lo, hi = v.outline.min(axis=0) - 0.1, v.outline.max(axis=0) + 0.1
+        hm = HeightMap(lo, hi)
+        reach_out = float(np.max(np.linalg.norm(v.outline - centre, axis=1)))
+        dist = max(self.SURVEY_DIST, reach_out + self.g.footprint_radius + 0.03)
+        d0 = self.pose(robots[0]).xy - centre
+        a0 = math.atan2(d0[1], d0[0])
+        moves = []
+        for k, r in enumerate(robots):
+            for da in np.radians([0, 25, -25, 50, -50, 80, -80]):
+                a = a0 + k * math.pi + da
+                p = centre + dist * np.array([math.cos(a), math.sin(a)])
+                if self.in_bounds(p, 0.05) and not (self.others and self._clearance(p[None], self.others) < self.g.footprint_radius):
+                    moves.append((r, Pose2D(p[0], p[1], math.atan2(*(centre - p)[::-1]))))
+                    break
+        if not moves:
+            return None
+        self.phase = f"{name}: wrist cameras look for hidden folds"
+        yield from self.drive_all(moves)
+        q_look = arm_ik(self.g, self.SURVEY_REACH, self._survey_z(), self.SURVEY_HAND)
+        for r, _ in moves:
+            r.driver.set_arm_joints(q_look)
+        yield from self.wait(1.5)
+        for r, _ in moves:
+            depth, K, T_rc = r.driver.wrist_depth()
+            img, _, _ = r.driver.wrist_camera()
+            hm.add(depth, K, self._cam_world(r, T_rc), self.detectors[name].mask(img))
+        for r, _ in moves:
+            self.set_tip(r, *self.HOME_TIP)
+        yield from self.wait(1.0)
+        self.height_maps.append((name, hm))
+        return hm
+
+    def _survey_z(self) -> float:
+        z = 0.05
+        for zz in np.arange(0.05, 0.6, 0.01):
+            try:
+                arm_ik(self.g, self.SURVEY_REACH, zz, self.SURVEY_HAND)
+                z = zz
+            except Unreachable:
+                pass
+        return z - 0.01
+
+    def choose_edge(self, name: str, v: ClothObservation, home: np.ndarray) -> Task:
+        """(candidate, log entry) by SPREAD_STRATEGY: 'edge' = hand-written score;
+        'edge-learned' = wrist survey + learned scorer; 'edge-explore' = wrist
+        survey + a random candidate half the time (to collect training data)."""
+        cands = self.edge_candidates(v, home)
+        entry = {"strategy": self.SPREAD_STRATEGY, "candidates": len(cands)}
+        self.spread_log.append(entry)
+        if not cands:
+            return None, entry
+        hm = None
+        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore"):
+            hm = yield from self.survey(name, v)
+        for c in cands:
+            c["features"] = edge_features(c["grabs"][0], c["grabs"][1], c["n"], v.inner_points, v.outline, v.area,
+                                          v.pieces, home, c["angles"], hm)
+            c["features"]["hand_score"] = c["score"]
+            for kind in ("towel", "shirt", "pants"):  # garment type (from its shape on a real robot)
+                c["features"][f"is_{kind}"] = float(name == kind)
+        pick = 0
+        if self.SPREAD_STRATEGY == "edge-learned":
+            self.scorer = self.scorer or EdgeScorer.load()
+            if self.scorer is not None:
+                preds = [self.scorer.predict(c["features"]) for c in cands]
+                pick = int(np.argmax(preds))
+                entry["predicted"] = round(preds[pick], 4)
+        elif self.SPREAD_STRATEGY == "edge-explore" and self.rng.random() < self.EXPLORE:
+            pick = int(self.rng.integers(min(len(cands), 12)))
+        entry.update(pick=pick, features=cands[pick]["features"], surveyed=hm is not None)
+        return cands[pick], entry
 
     def edge_spread_once(self, name: str) -> Task:
         v = self.focus(name)
         home = self.spots[self.spot_of[name]] if name in self.spot_of else self.work_centre
-        plan = self.plan_edge_spread(v, home)
-        if plan is None:
+        cand, entry = yield from self.choose_edge(name, v, home)
+        if cand is None:
             self.log(f"{name}: no edge to spread by")
             return False
-        grabs, stages, n = plan
+        grabs, stages, n = cand["grabs"], cand["stages"], cand["n"]
         robots = self.robots[:2]
         if sum(np.linalg.norm(self.pose(r).xy - s.xy) for r, s in zip(robots[::-1], stages)) < sum(
             np.linalg.norm(self.pose(r).xy - s.xy) for r, s in zip(robots, stages)
@@ -378,7 +474,8 @@ class Unpiler(Director):
         misses = stale = 0
         for i in range(self.MAX_SPREADS + 2):
             self.phase = f"{name}: spreading it flat ({i + 1})"
-            ok = yield from (self.edge_spread_once(name) if self.SPREAD_STRATEGY == "edge" else self.spread_once(name))
+            edge = self.SPREAD_STRATEGY.startswith("edge")
+            ok = yield from (self.edge_spread_once(name) if edge else self.spread_once(name))
             views = yield from self.observe_items()
             if self.on_spread:
                 self.on_spread(name)

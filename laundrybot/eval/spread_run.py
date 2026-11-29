@@ -31,7 +31,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge"])
+    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge", "edge-learned", "edge-explore"])
+    ap.add_argument("--model", type=Path, default=None, help="edge-learned: scorer file (default: the one in the package)")
     ap.add_argument("--spreads", type=int, default=6)
     ap.add_argument("--max-time", type=float, default=400.0)
     ap.add_argument("--out", type=Path, required=True)
@@ -61,7 +62,19 @@ def main() -> None:
                 log=lambda m: None)
     d.TENSION_SMOOTH, d.TENSION_SLOPE = 3, 150.0  # Newton cloth (see run_unpile_demo.py)
     d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
-    d.on_spread = lambda name: trace.append(coverage())
+    d.rng = np.random.default_rng(1000 + args.seed * 7 + len(args.item))
+    if args.model is not None:
+        from ..spreading import EdgeScorer
+
+        d.scorer = EdgeScorer.load(args.model)
+
+    def on_spread(name):
+        trace.append(coverage())
+        if d.SPREAD_STRATEGY.startswith("edge") and d.spread_log and "gain" not in d.spread_log[-1]:
+            e = d.spread_log[-1]
+            e.update(before=trace[-2], after=trace[-1], gain=round(trace[-1] - trace[-2], 4), attempt=len(trace) - 1)
+
+    d.on_spread = on_spread
 
     def task():
         yield from d._start()
@@ -92,10 +105,16 @@ def main() -> None:
         "gain": round(trace[-1] - trace[0], 3), "spread_attempts": len(trace) - 1,
         "sim_seconds": round(world.time, 1), "wall_seconds": round(time.time() - wall0, 1),
         "wrist_corrections_cm": [round(100 * x, 1) for x in d.wrist_corrections],
+        "samples": d.spread_log,
         "events": [f"{tt:6.1f}s {m}" for tt, m in d.events],
     }
     (args.out / f"{tag}.json").write_text(json.dumps(res, indent=1))
-    print(json.dumps({k: v for k, v in res.items() if k != "events"}))
+    print(json.dumps({k: v for k, v in res.items() if k not in ("events", "samples")}))
+    if d.height_maps:  # first wrist survey, for looking at
+        ex = d.height_maps[0][1].excess()
+        img = cv2.applyColorMap((np.nan_to_num(np.clip(ex / 0.03, 0, 1)) * 255).astype(np.uint8).T[::-1], cv2.COLORMAP_VIRIDIS)
+        img[np.isnan(ex).T[::-1]] = 0
+        cv2.imwrite(str(args.out / f"{tag}_heightmap.png"), cv2.resize(img, None, fx=4, fy=4, interpolation=cv2.INTER_NEAREST))
 
 
 if __name__ == "__main__":
