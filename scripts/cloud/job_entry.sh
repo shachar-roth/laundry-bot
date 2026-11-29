@@ -36,6 +36,6 @@ note "results uploaded to $HF_REPO/runs/$RUN_ID"
 # Backstop: delete this machine. RunPod may or may not give the machine a key
 # for this; the gpu_check job reports which.
 if [ -n "${RUNPOD_API_KEY:-}" ] && [ -n "${RUNPOD_POD_ID:-}" ]; then
-    curl -s -X DELETE -H "Authorization: Bearer ${RUNPOD_API_KEY}" "https://rest.runpod.io/v1/pods/${RUNPOD_POD_ID}" > /dev/null || true
+    curl -s -X DELETE -H "Authorization: Bearer ${RUNPOD_API_KEY}" "https://api.runpod.io/v2/pods/${RUNPOD_POD_ID}" > /dev/null || true
 fi
 sleep 3600  # if still alive, the launcher (or the next launcher run) deletes it

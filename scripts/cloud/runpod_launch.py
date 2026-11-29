@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-API = "https://rest.runpod.io/v1"
+API = "https://api.runpod.io/v2"  # REST v1 (rest.runpod.io) was retired on Nov 15, 2026
 IMAGE = "ghcr.io/shachar-roth/laundry-bot-sim:latest"
 REPO = "shachar-roth/laundry-bot"
 HF_REPO = "Shachar-roth/laundry-bot-runs"
@@ -71,7 +71,9 @@ def api(method: str, path: str, body: dict | None = None) -> object:
 
 
 def our_pods() -> list[dict]:
-    return [p for p in api("GET", "/pods") or [] if str(p.get("name", "")).startswith(NAME_PREFIX)]
+    resp = api("GET", "/pods") or {}
+    pods = resp.get("pods", []) if isinstance(resp, dict) else resp
+    return [p for p in pods if str(p.get("name", "")).startswith(NAME_PREFIX)]
 
 
 def delete_pod(pod_id: str) -> None:
@@ -94,7 +96,7 @@ def reap_stale(grace_minutes: int = 20) -> None:
     that was interrupted)."""
     now = datetime.now(timezone.utc)
     for p in our_pods():
-        started = p.get("lastStartedAt") or p.get("lastStatusChange")
+        started = p.get("startedAt") or p.get("createdAt")
         limit = int((p.get("env") or {}).get("MAX_MINUTES", 60))
         try:
             age = (now - datetime.fromisoformat(str(started).replace("Z", "+00:00"))).total_seconds() / 60
@@ -103,6 +105,20 @@ def reap_stale(grace_minutes: int = 20) -> None:
         if age is None or age > limit + grace_minutes:
             log(f"leftover machine {p['id']} ({p.get('name')}, age {age if age is None else round(age)} min) - deleting")
             delete_pod(p["id"])
+
+
+def save_logs(pod_id: str, run_id: str) -> None:
+    """Keep the machine's own log when something went wrong (before deleting it)."""
+    dest = ROOT / "output" / "cloud" / f"{run_id}.pod-log.txt"
+    req = urllib.request.Request(f"{API}/pods/{pod_id}/logs", headers={"Authorization": f"Bearer {os.environ.get('RUNPOD_API_KEY', 'proxy-injected')}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = r.read(500_000)
+    except Exception as e:  # streaming endpoint: a timeout after some data is fine
+        data = getattr(e, "partial", b"") or f"(no logs: {e})".encode()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    log(f"machine log saved to {dest.relative_to(ROOT)}")
 
 
 # ------------------------------------------------------------- Hugging Face
@@ -152,15 +168,8 @@ def run(args) -> int:
 
     body = {
         "name": NAME_PREFIX + run_id,
-        "imageName": args.image,
-        "computeType": "GPU",
-        "gpuCount": 1,
-        "gpuTypeIds": gpus,
-        "gpuTypePriority": "custom",  # try them in our order (cheapest suitable first)
-        "allowedCudaVersions": ["12.8", "12.9", "13.0"],
-        "containerDiskInGb": 40,
-        "volumeInGb": 0,  # no persistent storage: results go to Hugging Face
-        "interruptible": args.spot,
+        "image": args.image,
+        "disk": 40,  # container disk only: results go to Hugging Face, nothing persistent
         "env": {
             "RUN_ID": run_id,
             "JOB": args.job,
@@ -169,27 +178,32 @@ def run(args) -> int:
             "REPO": REPO,
             "GIT_REF": sha,
             "HF_REPO": HF_REPO,
-            # RunPod fills these in from the secrets you saved in its settings
+            # Runpod fills these in from the secrets you saved in its settings
             "GITHUB_TOKEN": "{{ RUNPOD_SECRET_github_token }}",
             "HF_TOKEN": "{{ RUNPOD_SECRET_laundry-bot-runs-token }}",
         },
     }
     if args.registry_auth:
-        body["containerRegistryAuthId"] = args.registry_auth
+        body["registry"] = args.registry_auth
 
+    # API v2 takes one GPU type per machine, so we walk our preference list ourselves.
     pod = None
-    for cloud in (["SECURE", "COMMUNITY"] if args.cloud == "any" else [args.cloud.upper()]):
-        try:
-            pod = api("POST", "/pods", {**body, "cloudType": cloud})
+    clouds = ["SECURE", "COMMUNITY"] if args.cloud == "any" else [args.cloud.upper()]
+    for gpu_id in gpus:
+        for cloud in clouds:
+            try:
+                pod = api("POST", "/pods", {**body, "cloud": cloud, "gpu": {"id": gpu_id, "count": 1, "minCudaVersion": "12.8"}})
+                break
+            except RuntimeError as e:
+                log(f"{gpu_id} ({cloud.lower()}): not available - {str(e)[:160]}")
+        if pod:
             break
-        except RuntimeError as e:
-            log(f"{cloud.lower()} cloud: {e}")
     if not pod:
         log("no machine available with those GPUs right now - try another --gpus list, or later")
         return 2
     pod_id = pod["id"]
-    gpu = (pod.get("machine") or {}).get("gpuTypeId") or (pod.get("gpu") or {}).get("id") or "?"
-    log(f"machine {pod_id} starting: {gpu}, ${pod.get('costPerHr', '?')}/hour, run {run_id} @ {sha[:8]}")
+    gpu = (pod.get("gpu") or {}).get("id") or "?"
+    log(f"machine {pod_id} starting: {gpu} ({pod.get('cloud', '?').lower()} cloud), ${pod.get('cost', '?')}/hour, run {run_id} @ {sha[:8]}")
 
     t0 = time.time()
     deadline = t0 + 60 * (args.max_minutes + 15)  # + time to download the image and start
@@ -203,11 +217,11 @@ def run(args) -> int:
             except RuntimeError as e:
                 log(f"status check failed: {e}")
                 p = {}
-            state = p.get("desiredStatus")
+            state = p.get("status")
             if state != last_state:
                 log(f"machine state: {state}")
                 last_state = state
-            if state in ("TERMINATED", "EXITED") and not hf_files(run_id):
+            if state in ("TERMINATED", "EXITED", "ERROR") and not hf_files(run_id):
                 status = f"machine {state.lower()} before results arrived"
                 break
             if f"runs/{run_id}/DONE.json" in hf_files(run_id):
@@ -216,7 +230,9 @@ def run(args) -> int:
     except KeyboardInterrupt:
         status = "interrupted"
     finally:
-        cost_per_hr = float(pod.get("costPerHr") or 0)
+        cost_per_hr = float(pod.get("cost") or 0)
+        if status != "done":
+            save_logs(pod_id, run_id)
         delete_pod(pod_id)
         minutes = (time.time() - t0) / 60
         log(f"{status} after {minutes:.1f} min, machine cost about ${cost_per_hr * minutes / 60:.2f}")
@@ -240,9 +256,8 @@ def main() -> int:
     r.add_argument("--args", default="", help="arguments passed to the job script")
     r.add_argument("--max-minutes", type=int, default=30)
     r.add_argument("--cloud", default="any", choices=["any", "secure", "community"])
-    r.add_argument("--spot", action="store_true", help="interruptible machine: cheaper, may be stopped at any time")
     r.add_argument("--image", default=IMAGE)
-    r.add_argument("--registry-auth", default="", help="RunPod registry-credential id, if the image is private")
+    r.add_argument("--registry-auth", default="", help="Runpod registry-credential id, if the image is private")
     sub.add_parser("status", help="list our machines")
     sub.add_parser("cleanup", help="delete all our machines")
     args = ap.parse_args()
@@ -250,7 +265,7 @@ def main() -> int:
     if args.cmd == "status":
         pods = our_pods()
         for p in pods:
-            print(p["id"], p.get("name"), p.get("desiredStatus"), f"${p.get('costPerHr')}/h")
+            print(p["id"], p.get("name"), p.get("status"), f"${p.get('cost')}/h", (p.get("gpu") or {}).get("id", ""))
         print(f"{len(pods)} laundry-bot machine(s)")
         return 0
     if args.cmd == "cleanup":
