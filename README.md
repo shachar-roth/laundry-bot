@@ -44,6 +44,21 @@ python scripts/cloud/runpod_launch.py cleanup                  # delete all our 
 - **Machines never outlive their job:** the launcher always deletes the
   machine (success, failure, timeout, Ctrl-C), the machine tries to delete
   itself when done, and every launch first deletes leftovers.
+- **Try a package change without rebuilding**: `--pip "newton==1.9.0"` installs
+  it on the machine at start. Rebuild the image once it works (~2 min on GitHub).
+
+First GPU results (RTX 4000 Ada, $0.28/h, 2026-11-29), a pile of three
+towel-sized cloths with real cloth-on-cloth contact:
+
+| | computing time per simulated second, per pile |
+|---|---|
+| MuJoCo, CPU (this repo's pile, which had to switch contact off) | ~550 s |
+| Newton, CPU | 28 s |
+| Newton, GPU, 1 pile | 0.9 s |
+| Newton, GPU, 64 piles side by side | 0.10 s |
+
+GPU rendering of the 1920x1440 camera: 5 ms per frame (CPU: ~120 ms).
+
 - **Secrets** live in RunPod's settings, never in the code: `github_token`
   (read this repository) and `laundry-bot-runs-token` (write the results dataset).
 
