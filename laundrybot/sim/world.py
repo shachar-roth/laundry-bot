@@ -15,6 +15,7 @@ from .scene import SceneSpec, build_scene_xml
 
 
 class SimWorld:
+    robot_class = None  # set to SimRobot below; subclasses may use their own
     def __init__(self, spec: SceneSpec, seed: int = 0):
         self.spec = spec
         self.model = mujoco.MjModel.from_xml_string(build_scene_xml(spec))
@@ -30,7 +31,7 @@ class SimWorld:
             tris.append(m.flex_elem[a : a + 3 * m.flex_elemnum[k]].reshape(-1, 3) + m.flex_vertadr[k])
         self.elements = np.concatenate(tris)
         self.element_garment = np.concatenate([np.full(len(t), k) for k, t in enumerate(tris)])
-        self.robots = [SimRobot(self, i, r.name, r.marker_id, spec.geometry, self.rng) for i, r in enumerate(spec.robots)]
+        self.robots = [self.robot_class(self, i, r.name, r.marker_id, spec.geometry, self.rng) for i, r in enumerate(spec.robots)]
         for r in self.robots:
             r.reset_arm()
         mujoco.mj_forward(self.model, self.data)
@@ -151,21 +152,26 @@ class SimRobot:
         top = max(z[under].max(initial=-1.0), verts[near, 2].max(initial=-1.0))
         return bool(top >= tip[2] - 0.003)
 
+    def _pinch_selection(self, depth: float | None):
+        """Which cloth vertices the fingers would close on: (vertex ids, tip pos, all vertex positions)."""
+        tip, verts, under, z, near = self._under_tip()
+        if depth is None:  # everything between the fingers at this height
+            lo, hi = tip[2] - self.PINCH_HEIGHT, tip[2] + self.PINCH_HEIGHT
+        else:  # only the top layer(s) under the fingertip
+            hi = max(z[under].max(initial=-1.0), verts[near, 2].max(initial=-1.0)) + self.TOP_DEPTH_SLACK
+            lo = hi - self.TOP_DEPTH_SLACK - depth
+        take = near & (verts[:, 2] >= lo) & (verts[:, 2] <= hi)
+        tris = under & (z >= lo) & (z <= hi)
+        take[np.unique(self.world.elements[tris])] = True
+        return np.flatnonzero(take), tip, verts
+
     def set_gripper(self, closed: bool, depth: float | None = None) -> None:
         d, m = self.world.data, self.world.model
         if closed and not self._closed:
-            tip, verts, under, z, near = self._under_tip()
+            idx, tip, verts = self._pinch_selection(depth)
             Rtip = d.xmat[self._tip_body].reshape(3, 3)
             delta = verts - tip
-            if depth is None:  # everything between the fingers at this height
-                lo, hi = tip[2] - self.PINCH_HEIGHT, tip[2] + self.PINCH_HEIGHT
-            else:  # only the top layer(s) under the fingertip
-                hi = max(z[under].max(initial=-1.0), verts[near, 2].max(initial=-1.0)) + self.TOP_DEPTH_SLACK
-                lo = hi - self.TOP_DEPTH_SLACK - depth
-            take = near & (verts[:, 2] >= lo) & (verts[:, 2] <= hi)
-            tris = under & (z >= lo) & (z <= hi)
-            take[np.unique(self.world.elements[tris])] = True
-            for vi in np.flatnonzero(take):
+            for vi in idx:
                 eq = self._eq_ids[vi]
                 m.eq_data[eq, 0:3] = 0.0
                 m.eq_data[eq, 3:6] = Rtip.T @ delta[vi]  # keep the current offset (no snapping)
@@ -214,3 +220,6 @@ class SimRobot:
         """Ground truth, for evaluation only - the director never calls this."""
         q = self.world.data.qpos
         return Pose2D(self._x0 + q[self._jx], self._y0 + q[self._jy], q[self._jyaw])
+
+
+SimWorld.robot_class = SimRobot

@@ -47,13 +47,34 @@ def main() -> int:
     ap.add_argument("--max-time", type=float, default=600.0, help="simulated seconds")
     ap.add_argument("--out", type=Path, default=ROOT / "output")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--physics", choices=["mujoco", "newton"], default="mujoco",
+                    help="newton: cloth on the GPU with real garment-on-garment contact (hybrid simulator)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
     spec = pile_scene(args.seed)
-    world = SimWorld(spec, seed=args.seed)
-    flat = [covered_area(world, k) for k in range(len(ITEMS))]  # garments start laid flat
-    load_or_build_pile(world, args.seed, ROOT / "output" / "piles")
+    if args.physics == "newton":
+        import warp as wp
+
+        from laundrybot.newtonsim.cloth import NewtonCloth
+        from laundrybot.newtonsim.cloth import load_or_build_pile as newton_pile
+        from laundrybot.sim.hybrid import HybridWorld
+
+        wp.config.quiet = True
+        flat_world = SimWorld(spec, seed=args.seed)  # garments laid flat: rest shapes for Newton
+        rest = [flat_world.vertex_positions()[sl] for sl in flat_world.garment_slices]
+        tris = [flat_world.garment_triangles(k) for k in range(len(rest))]
+        cloth = NewtonCloth(rest, tris, device="cuda" if wp.is_cuda_available() else "cpu")
+        world = HybridWorld(spec, cloth, seed=args.seed)
+        flat = [covered_area(world, k) for k in range(len(ITEMS))]
+        t0 = time.time()
+        newton_pile(cloth, spec.dropper_vertices, args.seed, args.out / "piles")
+        world.sync_cloth()
+        print(f"Newton pile ready in {time.time() - t0:.0f} s", flush=True)
+    else:
+        world = SimWorld(spec, seed=args.seed)
+        flat = [covered_area(world, k) for k in range(len(ITEMS))]  # garments start laid flat
+        load_or_build_pile(world, args.seed, ROOT / "output" / "piles")
     piled = [covered_area(world, k) for k in range(len(ITEMS))]
 
     camera = SimCamera(world)
@@ -98,6 +119,7 @@ def main() -> int:
     final = [covered_area(world, k) for k in range(len(ITEMS))]
     summary = {
         "seed": args.seed,
+        "physics": args.physics,
         "success": error is None,
         "error": error,
         "sim_seconds": round(world.time, 1),
