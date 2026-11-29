@@ -42,7 +42,15 @@ def main() -> int:
         print(f"[{time.time() - t0:5.0f}s] {item} seed {seed} {strategy}: {res.get('start')} -> {res.get('final')} {res.get('error') or ''}", flush=True)
         return res
 
+    def prepare(case):  # one crumple per (item, seed), so every strategy starts from the same one
+        item, seed = case
+        cmd = [sys.executable, "-m", "laundrybot.eval.spread_run", "--item", item, "--seed", str(seed), "--prepare",
+               "--out", str(args.out / "trials")]
+        subprocess.run(cmd, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
     with ThreadPoolExecutor(args.workers) as pool:
+        list(pool.map(prepare, [(i, s) for i in args.items for s in args.seeds]))
+        print(f"[{time.time() - t0:5.0f}s] crumples ready", flush=True)
         results = list(pool.map(run, trials))
     (args.out / "results.json").write_text(json.dumps(results, indent=1))
 

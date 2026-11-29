@@ -32,9 +32,10 @@ def main() -> None:
     ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge"])
-    ap.add_argument("--spreads", type=int, default=4)
+    ap.add_argument("--spreads", type=int, default=6)
     ap.add_argument("--max-time", type=float, default=400.0)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--prepare", action="store_true", help="only build (and cache) the crumpled garment")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     tag = f"{args.item}_s{args.seed}_{args.strategy}"
@@ -49,6 +50,8 @@ def main() -> None:
     world = HybridWorld(spec, cloth, seed=args.seed)
     load_or_build_pile(cloth, spec.dropper_vertices, args.seed, args.out.parent / "_crumples", log=lambda *_: None,
                        centre=CRUMPLE_CENTRE, tag=f"_{args.item}")
+    if args.prepare:
+        return
     world.sync_cloth()
     coverage = lambda: round(covered_area(world.vertex_positions()[:, :2], tris[0]) / flat, 3)
     trace = [coverage()]
@@ -81,7 +84,7 @@ def main() -> None:
             error = str(e)
             break
     after = draw_overlay(d, camera.capture())
-    crop = lambda img: cv2.resize(img[300:1140, 540:1380], (420, 420))
+    crop = lambda img: cv2.resize(img[160:1280, 400:1520], (420, 420))
     cv2.imwrite(str(args.out / f"{tag}.png"), np.hstack([crop(before), crop(after)])[:, :, ::-1])
     res = {
         "item": args.item, "seed": args.seed, "strategy": args.strategy, "error": error,

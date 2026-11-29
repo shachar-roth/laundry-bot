@@ -37,6 +37,7 @@ class Unpiler(Director):
     PULL_SPEED = 0.05
     SWEEP = 0.35  # sideways sweep while laying the item down
     MAX_SPREADS = 4
+    NO_GAIN_PATIENCE = 2  # stop after this many spreads in a row that didn't help
     SPREAD_STRATEGY = "diagonal"  # or "edge" (see edge_spread_once)
     EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
     EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
@@ -257,10 +258,12 @@ class Unpiler(Director):
         self.log(f"{name}: {puller.driver.name} pulled {moved:.2f} m until {'taut' if taut else 'out of room'}")
 
     # ------------------------------------------------------- edge strategy
-    def plan_edge_spread(self, v: ClothObservation):
+    def plan_edge_spread(self, v: ClothObservation, home: np.ndarray | None = None):
         """Two neighbouring corners of the visible outline that form an edge with
         most of the fabric on one side. Returns (grabs, stages, n) where n points
-        from the edge toward the bulk of the fabric, or None."""
+        from the edge toward the bulk of the fabric, or None. The fabric moves
+        toward -n by about EDGE_DRAG, so edges that pull it toward `home` (where
+        it should end up) are preferred; otherwise it wanders off with every try."""
         if v.inner_points is None or len(v.inner_points) < 20:
             return None
         outline = max(v.piece_outlines or [v.outline], key=len)
@@ -309,6 +312,10 @@ class Unpiler(Director):
             if self.others and self._clearance(np.array([si, sj] + ends), self.others) < self.g.footprint_radius:
                 continue
             score = d * frac
+            if home is not None:
+                to_home = home - centre
+                if np.linalg.norm(to_home) > 0.1:
+                    score *= 1.0 + 0.6 * float(-n @ to_home) / float(np.linalg.norm(to_home))
             if best is None or score > best[0]:
                 stages = [Pose2D(si[0], si[1], math.atan2(ni[1], ni[0])), Pose2D(sj[0], sj[1], math.atan2(nj[1], nj[0]))]
                 best = (score, [pi, pj], stages, n)
@@ -316,7 +323,8 @@ class Unpiler(Director):
 
     def edge_spread_once(self, name: str) -> Task:
         v = self.focus(name)
-        plan = self.plan_edge_spread(v)
+        home = self.spots[self.spot_of[name]] if name in self.spot_of else self.work_centre
+        plan = self.plan_edge_spread(v, home)
         if plan is None:
             self.log(f"{name}: no edge to spread by")
             return False
@@ -367,7 +375,7 @@ class Unpiler(Director):
         views = yield from self.observe_items()
         best = views[name].area
         self.history[name].append(best)
-        misses = 0
+        misses = stale = 0
         for i in range(self.MAX_SPREADS + 2):
             self.phase = f"{name}: spreading it flat ({i + 1})"
             ok = yield from (self.edge_spread_once(name) if self.SPREAD_STRATEGY == "edge" else self.spread_once(name))
@@ -382,9 +390,12 @@ class Unpiler(Director):
                 if misses > 2:
                     break
                 continue
-            if area < best * 1.05 or i + 1 - misses >= self.MAX_SPREADS:
+            if area < best * 1.05:
+                stale += 1
+            else:
+                best, stale = area, 0
+            if stale >= self.NO_GAIN_PATIENCE or i + 1 - misses >= self.MAX_SPREADS:
                 break
-            best = area
 
     # -------------------------------------------------------------- top level
     def unpile(self) -> Task:
