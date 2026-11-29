@@ -28,7 +28,17 @@ import warp as wp  # noqa: E402
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arch", type=int, nargs="+", required=True)
+    ap.add_argument("--modules-from", help="only compile modules listed in this file: one name per line, or a Warp log "
+                    "with 'Module <name> ... load on device' lines (e.g. from a GPU run)")
     args = ap.parse_args()
+    wanted = None
+    if args.modules_from:
+        import re
+
+        text = Path(args.modules_from).read_text()
+        wanted = set(re.findall(r"Module (\S+) \S+ load on device 'cuda", text)) or {
+            l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")
+        }
 
     wp.config.quiet = True
     wp.init()
@@ -56,6 +66,8 @@ def main() -> None:
     ok, skipped = 0, []
     t1 = time.time()
     for name, module in list(user_modules.items()):
+        if wanted is not None and name not in wanted:
+            continue
         try:
             for use_ptx in (False, True):
                 wp.compile_aot_module(module, arch=args.arch, use_ptx=use_ptx)
@@ -65,6 +77,7 @@ def main() -> None:
     print(json.dumps({
         "cache_dir": str(wp.config.kernel_cache_dir),
         "archs": args.arch,
+        "modules_wanted": None if wanted is None else len(wanted),
         "modules_compiled": ok,
         "modules_skipped": len(skipped),
         "skipped_examples": skipped[:5],

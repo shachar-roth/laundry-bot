@@ -12,7 +12,12 @@ bench() { python3 scripts/cloud/newton_cloth_bench.py --device cuda --piles 1 --
 
 WARP_CACHE_PATH=/tmp/wc_cold bench > "$OUT/cold.log" 2>&1
 WARP_CACHE_PATH=/tmp/wc_cold bench > "$OUT/warm.log" 2>&1
-WARP_CACHE_PATH=/tmp/wc_aot CUDA_VISIBLE_DEVICES="" python3 scripts/cloud/warp_precompile.py --arch "$ARCH" > "$OUT/precompile.log" 2>&1
+# only the modules the cold run actually loaded on the GPU (compiling all of Newton takes > 20 min)
+grep -oE "Module \S+ \S+ load on device 'cuda" "$OUT/cold.log" | awk '{print $2}' | sort -u > "$OUT/gpu_modules.txt"
+echo "GPU modules used: $(wc -l < "$OUT/gpu_modules.txt")"
+start=$(date +%s)
+WARP_CACHE_PATH=/tmp/wc_aot CUDA_VISIBLE_DEVICES="" python3 scripts/cloud/warp_precompile.py --arch "$ARCH" --modules-from "$OUT/gpu_modules.txt" > "$OUT/precompile.log" 2>&1
+echo "precompile took $(( $(date +%s) - start )) s (GPU hidden, like a build machine)"
 WARP_CACHE_PATH=/tmp/wc_aot bench > "$OUT/aot.log" 2>&1
 
 python3 - "$OUT" <<'PY'
