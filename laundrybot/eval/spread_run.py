@@ -37,9 +37,15 @@ def main() -> None:
     ap.add_argument("--max-time", type=float, default=400.0)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--prepare", action="store_true", help="only build (and cache) the crumpled garment")
+    ap.add_argument("--start-state", type=Path, default=None, help="start from saved cloth positions (.npz) instead of the crumple")
+    ap.add_argument("--save-states", type=Path, default=None, help="save the cloth after every spread here (for branching)")
+    ap.add_argument("--force-pick", type=int, default=None, help="always spread by the k-th candidate (hand-score order)")
+    ap.add_argument("--tag", default=None, help="file name stem (default item_sSEED_strategy)")
+    ap.add_argument("--max-attempts", type=int, default=None, help="stop after this many spread attempts (grasp failures count)")
+    ap.add_argument("--no-images", action="store_true")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    tag = f"{args.item}_s{args.seed}_{args.strategy}"
+    tag = args.tag or f"{args.item}_s{args.seed}_{args.strategy}"
     wp.config.quiet = True
 
     spec = crumple_scene(args.item, args.seed)
@@ -49,8 +55,11 @@ def main() -> None:
     flat = covered_area(rest[0][:, :2], tris[0])
     cloth = NewtonCloth(rest, tris, device="cuda" if wp.is_cuda_available() else "cpu", names=[args.item])
     world = HybridWorld(spec, cloth, seed=args.seed)
-    load_or_build_pile(cloth, spec.dropper_vertices, args.seed, args.out.parent / "_crumples", log=lambda *_: None,
-                       centre=CRUMPLE_CENTRE, tag=f"_{args.item}")
+    if args.start_state is not None:
+        cloth.set_positions(np.load(args.start_state)["positions"])
+    else:
+        load_or_build_pile(cloth, spec.dropper_vertices, args.seed, args.out.parent / "_crumples", log=lambda *_: None,
+                           centre=CRUMPLE_CENTRE, tag=f"_{args.item}")
     if args.prepare:
         return
     world.sync_cloth()
@@ -63,6 +72,7 @@ def main() -> None:
     d.TENSION_SMOOTH, d.TENSION_SLOPE = 3, 150.0  # Newton cloth (see run_unpile_demo.py)
     d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
     d.rng = np.random.default_rng(1000 + args.seed * 7 + len(args.item))
+    d.FORCE_PICK = args.force_pick
     if args.model is not None:
         from ..spreading import EdgeScorer
 
@@ -73,6 +83,9 @@ def main() -> None:
         if d.SPREAD_STRATEGY.startswith("edge") and d.spread_log and "gain" not in d.spread_log[-1]:
             e = d.spread_log[-1]
             e.update(before=trace[-2], after=trace[-1], gain=round(trace[-1] - trace[-2], 4), attempt=len(trace) - 1)
+        if args.save_states is not None:
+            args.save_states.mkdir(parents=True, exist_ok=True)
+            np.savez(args.save_states / f"{tag}_after{len(trace) - 1}.npz", positions=cloth.positions(), coverage=trace[-1])
 
     d.on_spread = on_spread
 
@@ -96,11 +109,15 @@ def main() -> None:
         except FoldFailed as e:
             error = str(e)
             break
-    after = draw_overlay(d, camera.capture())
-    crop = lambda img: cv2.resize(img[160:1280, 400:1520], (420, 420))
-    cv2.imwrite(str(args.out / f"{tag}.png"), np.hstack([crop(before), crop(after)])[:, :, ::-1])
+        if args.max_attempts and len(trace) - 1 >= args.max_attempts:
+            break
+    if not args.no_images and before is not None:
+        after = draw_overlay(d, camera.capture())
+        crop = lambda img: cv2.resize(img[160:1280, 400:1520], (420, 420))
+        cv2.imwrite(str(args.out / f"{tag}.png"), np.hstack([crop(before), crop(after)])[:, :, ::-1])
     res = {
-        "item": args.item, "seed": args.seed, "strategy": args.strategy, "error": error,
+        "item": args.item, "seed": args.seed, "strategy": args.strategy, "error": error, "tag": tag,
+        "start_state": args.start_state.name if args.start_state else None, "force_pick": args.force_pick,
         "coverage_trace": trace, "start": trace[0], "final": trace[-1], "best": max(trace),
         "gain": round(trace[-1] - trace[0], 3), "spread_attempts": len(trace) - 1,
         "sim_seconds": round(world.time, 1), "wall_seconds": round(time.time() - wall0, 1),
@@ -110,7 +127,7 @@ def main() -> None:
     }
     (args.out / f"{tag}.json").write_text(json.dumps(res, indent=1))
     print(json.dumps({k: v for k, v in res.items() if k not in ("events", "samples")}))
-    if d.height_maps:  # first wrist survey, for looking at
+    if d.height_maps and not args.no_images:  # first wrist survey, for looking at
         ex = d.height_maps[0][1].excess()
         img = cv2.applyColorMap((np.nan_to_num(np.clip(ex / 0.03, 0, 1)) * 255).astype(np.uint8).T[::-1], cv2.COLORMAP_VIRIDIS)
         img[np.isnan(ex).T[::-1]] = 0

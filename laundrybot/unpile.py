@@ -60,6 +60,7 @@ class Unpiler(Director):
         self.height_maps: list = []  # (name, HeightMap) from wrist surveys
         self.scorer: EdgeScorer | None = None
         self.rng = np.random.default_rng(0)
+        self.FORCE_PICK: int | None = None  # data collection: always take the k-th candidate
 
     # ------------------------------------------------------------ perception
     def observe_items(self) -> Task:
@@ -397,7 +398,7 @@ class Unpiler(Director):
         if not cands:
             return None, entry
         hm = None
-        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore"):
+        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore") or self.FORCE_PICK is not None:
             hm = yield from self.survey(name, v)
         for c in cands:
             c["features"] = edge_features(c["grabs"][0], c["grabs"][1], c["n"], v.inner_points, v.outline, v.area,
@@ -406,7 +407,9 @@ class Unpiler(Director):
             for kind in ("towel", "shirt", "pants"):  # garment type (from its shape on a real robot)
                 c["features"][f"is_{kind}"] = float(name == kind)
         pick = 0
-        if self.SPREAD_STRATEGY == "edge-learned":
+        if self.FORCE_PICK is not None:
+            pick = min(self.FORCE_PICK, len(cands) - 1)
+        elif self.SPREAD_STRATEGY == "edge-learned":
             self.scorer = self.scorer or EdgeScorer.load()
             if self.scorer is not None:
                 preds = [self.scorer.predict(c["features"]) for c in cands]

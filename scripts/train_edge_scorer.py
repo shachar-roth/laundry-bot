@@ -43,6 +43,90 @@ def load(dirs: list[Path]) -> list[dict]:
     return out
 
 
+STATE = {"area", "solidity", "pieces", "thick_all"}  # the same for every edge of one garment state
+
+
+def load_branches(dirs: list[Path]) -> list[dict]:
+    """Branch rows (scripts/spread_branch.py), repeats of one edge averaged,
+    gain taken relative to the mean over the edges tried from that state."""
+    rows = []
+    for d in dirs:
+        f = d / "branches.json"
+        if f.exists():
+            rows += [{**r, "run": d.name} for r in json.loads(f.read_text())]
+    by = {}
+    for r in rows:
+        by.setdefault((r["run"], r["state"]), {}).setdefault(r["pick"], []).append(r)
+    out = []
+    for (run, st), picks in by.items():
+        if len(picks) < 2:
+            continue
+        m = float(np.mean([np.mean([r["gain"] for r in rs]) for rs in picks.values()]))
+        for k, rs in picks.items():
+            g = float(np.mean([r["gain"] for r in rs]))
+            out.append({**rs[0], "gain": g, "rel": g - m, "group": f"{run}/{st}"})
+    return out
+
+
+def train_branches(args) -> int:
+    samples = load_branches(args.runs)
+    if len(samples) < 30:
+        print(f"only {len(samples)} branch samples - need more")
+        return 1
+    edge = [k for k in BASE if k not in STATE] + [f"{k}^2" for k in SQUARED if k not in STATE]
+    names = edge + [f"{k}*is_{it}" for k in ("bulk_side", "depth_behind", "thick_band", "thick_behind", "h_corners", "toward_home")
+                    for it in ITEMS]
+    X, y = design(samples, names), np.array([s["rel"] for s in samples])
+    state = np.array([s["group"] for s in samples])
+    garment = np.array([hash((s["item"], s["seed"], s["run"])) for s in samples])
+    ug = np.unique(garment)
+    fold_of = dict(zip(ug, np.random.default_rng(0).permutation(len(ug)) % args.folds))
+    folds = np.array([fold_of[g] for g in garment])
+    gain = np.array([s["gain"] for s in samples])
+    pick = np.array([s["pick"] for s in samples])
+
+    def policy(pred):
+        """Mean gain over held-out states of the edge the scores would pick."""
+        chosen, hand, avg, best, rho = [], [], [], [], []
+        for st in np.unique(state):
+            i = np.where(state == st)[0]
+            if not (pick[i] == 0).any():
+                continue
+            chosen.append(gain[i[np.argmax(pred[i])]])
+            hand.append(gain[i[pick[i] == 0][0]])
+            avg.append(gain[i].mean()); best.append(gain[i].max())
+            if len(i) >= 3:
+                rho.append(spearman(pred[i], gain[i]))
+        return {"chosen": round(float(np.mean(chosen)), 4), "hand": round(float(np.mean(hand)), 4),
+                "average edge": round(float(np.mean(avg)), 4), "best edge": round(float(np.mean(best)), 4),
+                "within_state_spearman": round(float(np.nanmean(rho)), 3), "states": len(chosen)}
+
+    report = {"mode": "branches", "samples": len(samples), "states": len(np.unique(state)), "garments": len(ug),
+              "runs": [str(r) for r in args.runs], "lambdas": {}}
+    best = None
+    for lam in [0.01, 0.03, 0.1, 0.3, 1.0, 3.0]:
+        pred = np.zeros_like(y)
+        for k in range(args.folds):
+            tr, te = folds != k, folds == k
+            mean, std, w, b = fit_ridge(X[tr], y[tr], lam)
+            pred[te] = ((np.where(np.isfinite(X[te]), X[te], mean) - mean) / std) @ w + b
+        report["lambdas"][lam] = pol = policy(pred)
+        if best is None or pol["chosen"] > best[1]:
+            best = (lam, pol["chosen"])
+    report["hand_score_policy"] = policy(np.nan_to_num(X[:, names.index("hand_score")]))
+    lam = report["chosen_lambda"] = best[0]
+    report["cv"] = report["lambdas"][lam]
+    mean, std, w, b = fit_ridge(X, y, lam)
+    order = np.argsort(-np.abs(w))
+    report["top_weights"] = {names[i]: round(float(w[i]), 4) for i in order[:12]}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps({"features": names, "mean": mean.tolist(), "std": std.tolist(), "weights": w.tolist(),
+                                    "bias": b, "info": report}, indent=1))
+    print(json.dumps(report, indent=1))
+    print(f"model written to {args.out}")
+    return 0
+
+
 def design(samples, names):
     rows = []
     for s in samples:
@@ -64,6 +148,8 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=MODEL_PATH)
     ap.add_argument("--folds", type=int, default=5)
     args = ap.parse_args()
+    if any((d / "branches.json").exists() for d in args.runs):
+        return train_branches(args)
     samples = load(args.runs)
     if len(samples) < 30:
         print(f"only {len(samples)} samples - need more trials")

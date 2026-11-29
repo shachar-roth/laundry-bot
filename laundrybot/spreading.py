@@ -144,8 +144,15 @@ class EdgeScorer:
 
     @staticmethod
     def expand(f: dict, names: list[str]) -> np.ndarray:
-        base = [f.get(k.removesuffix("^2"), np.nan) for k in names]
-        return np.array([b * b if k.endswith("^2") and np.isfinite(b) else b for k, b in zip(names, base)], float)
+        """Feature values by name; 'x^2' is x squared, 'x*y' is x times y."""
+        def one(k):
+            if k.endswith("^2"):
+                return f.get(k[:-2], np.nan) ** 2
+            if "*" in k:
+                a, b = k.split("*")
+                return f.get(a, np.nan) * f.get(b, np.nan)
+            return f.get(k, np.nan)
+        return np.array([one(k) for k in names], float)
 
     def predict(self, f: dict) -> float:
         x = self.expand(f, self.names)
