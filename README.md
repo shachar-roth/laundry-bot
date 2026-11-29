@@ -177,6 +177,20 @@ New realism the pile needed:
   GPU simulator. Items are told apart by colour (stand-in for a learned
   instance-segmentation model).
 
+### Phase 1: the pile on Newton (GPU, real cloth-on-cloth contact)
+
+```bash
+python scripts/cloud/runpod_launch.py run newton_pile       # 12 variants side by side, ~3 min, ~$0.01
+```
+
+Same garments, held points, drop order and timing as the MuJoCo pile, but the
+garments really rest on each other. Round 1 showed Newton's default cloth
+stretches like rubber (a held point pulls out a long spike); round 2 swept the
+realistic range. Chosen default: stretch stiffness 1e4, bending 1e-2, floor
+contact 1e4 - fabric stays within ~0.5% of its rest shape, nothing sinks into
+the floor. Stiffer cloth (1e5) pushes points up to 2 cm through the floor.
+Results land in `output/cloud/<run>/comparison.png`.
+
 ### Staying in view
 
 The floor markers also mark out the robots' work area: robots never plan to

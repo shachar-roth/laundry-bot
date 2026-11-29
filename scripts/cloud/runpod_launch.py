@@ -45,7 +45,9 @@ NAME_PREFIX = "laundry-bot-"
 # GPU lists, in order of preference (RunPod's exact names). All are NVIDIA with
 # ray-tracing cores and >= 16 GB memory.
 GPU_LISTS = {
-    "debug": ["NVIDIA RTX A4000", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX A4500", "NVIDIA RTX 2000 Ada Generation", "NVIDIA RTX A5000"],
+    # cheapest suitable first; falls back to faster cards when those are all taken
+    "debug": ["NVIDIA RTX A4000", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX A4500", "NVIDIA RTX 2000 Ada Generation",
+              "NVIDIA RTX A5000", "NVIDIA GeForce RTX 4090", "NVIDIA L40S", "NVIDIA GeForce RTX 5090"],
     "batch": ["NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 4090", "NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation"],
 }
 

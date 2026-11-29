@@ -32,6 +32,11 @@ class Material:
     edge_kd: float = 0.0
 
 
+# Chosen after round 2 (2026-11-29): fabric stays within ~0.5% of its rest
+# shape and no point sinks into the floor (with floor contact stiffness 1e4).
+DEFAULT_MATERIAL = Material("default", tri_ke=1e4, tri_ka=1e4, edge_ke=1e-2)
+DEFAULT_CONTACT_KE = 1.0e4
+
 # Round 1 (2026-11-29) showed stretch stiffness 1e3 is far too soft: a held
 # vertex pulls out a long spike. Round 2 sweeps the realistic range.
 VARIANTS = [
