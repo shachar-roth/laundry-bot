@@ -80,9 +80,10 @@ def main() -> int:
     camera = SimCamera(world)
     director = Unpiler(camera.K, spec.floor_markers, world.robots, spec.geometry, HUE_RANGES, SPOTS)
     if args.physics == "newton":
-        # Newton cloth is realistically stiff: fractions of a mm of stretch read
-        # as ~1 N, so smooth the reading and only judge after a real pull.
-        director.TENSION_N, director.TENSION_MIN_PULL, director.TENSION_SMOOTH = 2.5, 0.08, 3
+        # Newton cloth is realistically stiff, and the pull estimate is not a
+        # calibrated force: judge tautness by how steeply it climbs as the robot
+        # backs off (2026-11-29 traces: taut fabric ~250-380 per m, slack ~80).
+        director.TENSION_SMOOTH, director.TENSION_SLOPE = 3, 150.0
     task = director.unpile()
 
     writer = side = None

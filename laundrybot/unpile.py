@@ -30,6 +30,7 @@ class Unpiler(Director):
     TENSION_N = 0.8  # taut when the anchor robot's sideways pull rises this much
     TENSION_MIN_PULL = 0.0  # don't judge tautness before backing off this far (m)
     TENSION_SMOOTH = 1  # average the reading over this many ticks
+    TENSION_SLOPE = None  # if set: taut when the pull rises faster than this per metre backed off (over ~2 cm)
     PULL_MAX = 0.6  # ... or after this far
     PULL_SPEED = 0.05
     SWEEP = 0.35  # sideways sweep while laying the item down
@@ -206,7 +207,14 @@ class Unpiler(Director):
             rise = float(np.mean(recent)) - base
             moved_now = float(np.linalg.norm(self.pose(robots[puller]).xy - start))
             trace.append((round(moved_now, 3), round(rise, 2)))
-            if (rise > self.TENSION_N and moved_now >= self.TENSION_MIN_PULL) or moved_now >= room[puller]:
+            if self.TENSION_SLOPE is not None:  # taut = the pull climbs steeply as we back off
+                older = [t for t in trace if moved_now - t[0] >= 0.02]
+                slope = (rise - older[-1][1]) / max(moved_now - older[-1][0], 1e-6) if older else 0.0
+                taut = slope > self.TENSION_SLOPE
+            else:
+                taut = rise > self.TENSION_N and moved_now >= self.TENSION_MIN_PULL
+            if taut or moved_now >= room[puller]:
+                rise = max(rise, self.TENSION_N + 1e-6) if taut else rise
                 break
             self._send_world_velocity(robots[puller], outward * self.PULL_SPEED, 0.0)
             self.stop(robots[anchor])
