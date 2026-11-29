@@ -8,8 +8,8 @@ How: set up a small Newton cloth scene on the CPU and run one frame - that
 makes Newton define every kernel and type-specialised variant it will use -
 then compile every registered Warp module for the given GPU generations
 (86 = RTX 30/A-series, 89 = RTX 40/Ada/L40S, 120 = RTX 50/Blackwell) into
-the normal cache, as both CUBIN and PTX so whichever the GPU machine's driver
-wants is there.
+the normal cache as CUBIN (GPU-specific code; our GPU runs ask Warp for CUBIN
+so it loads without the driver re-compiling anything).
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ def main() -> None:
         }
 
     wp.config.quiet = True
+    wp.config.cuda_output = "cubin"  # must match what GPU runs use (see newton_cloth_bench.py)
     wp.init()
     t0 = time.time()
     import newton  # noqa: F401
@@ -69,8 +70,7 @@ def main() -> None:
         if wanted is not None and name not in wanted:
             continue
         try:
-            for use_ptx in (False, True):
-                wp.compile_aot_module(module, arch=args.arch, use_ptx=use_ptx)
+            wp.compile_aot_module(module, arch=args.arch, use_ptx=False)  # CUBIN only
             ok += 1
         except Exception as e:  # modules with nothing compilable for the GPU, etc.
             skipped.append(f"{name}: {str(e).splitlines()[0][:100]}")

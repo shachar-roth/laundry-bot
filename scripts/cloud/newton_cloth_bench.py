@@ -65,6 +65,9 @@ def main() -> None:
     args = ap.parse_args()
 
     wp.config.quiet = not args.verbose  # per-module "compiled"/"cached" messages
+    # GPU-specific code (CUBIN), not portable PTX: PTX gets re-compiled by the
+    # driver on every fresh machine, CUBIN loads as-is from the (shared) cache.
+    wp.config.cuda_output = "cubin"
     wp.init()
     t0 = time.time()
     model = build(args.piles, args.device)

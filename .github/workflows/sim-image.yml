@@ -10,6 +10,8 @@ on:
       - docker/**
       - requirements.txt
       - requirements-cloud.txt
+      - scripts/cloud/warp_precompile.py   # copied into the image (pre-compile step)
+      - scripts/cloud/newton_cloth_bench.py
       - .github/workflows/sim-image.yml
   workflow_dispatch:
 

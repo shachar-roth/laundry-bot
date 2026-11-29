@@ -24,7 +24,7 @@ note "gpu: $(cat "$OUT/gpu.txt")"
 CACHE_KEY=$(python3 -c "
 import subprocess, warp, newton
 arch = subprocess.run(['nvidia-smi', '--query-gpu=compute_cap', '--format=csv,noheader'], capture_output=True, text=True).stdout.split()[0].replace('.', '')
-print(f'warp-cache/warp-{warp.__version__}-newton-{newton.__version__}-sm{arch}.tar.gz')" 2>/dev/null || true)
+print(f'warp-cache/v2-gpu-only/warp-{warp.__version__}-newton-{newton.__version__}-sm{arch}.tar.gz')" 2>/dev/null || true)
 WARP_DIR="${WARP_CACHE_PATH:-$HOME/.cache/warp}"
 mkdir -p "$WARP_DIR"
 if [ -n "$CACHE_KEY" ]; then
@@ -36,7 +36,10 @@ with tarfile.open(path) as t:
     t.extractall(sys.argv[2], filter="data")
 PY
 fi
-cache_files_before=$(find "$WARP_DIR" -type f | wc -l)
+# GPU code only: CPU code (.o) is tuned to the exact processor (-march=native)
+# and could crash on another machine, so each machine keeps its own.
+gpu_files() { find "$WARP_DIR" -type f \( -name '*.cubin' -o -name '*.meta' \) | wc -l; }
+cache_files_before=$(gpu_files)
 
 start=$(date +%s)
 # shellcheck disable=SC2086
@@ -51,10 +54,10 @@ json.dump({"exit_code": int(sys.argv[1]), "seconds": int(sys.argv[2]), "gpu": gp
            "self_delete_key_present": bool(os.environ.get("RUNPOD_API_KEY"))},
           open("/workspace/out/DONE.json", "w"))
 PY
-cache_files_after=$(find "$WARP_DIR" -type f | wc -l)
+cache_files_after=$(gpu_files)
 if [ -n "$CACHE_KEY" ] && [ "$cache_files_after" -gt "$cache_files_before" ]; then
     note "warp cache: $((cache_files_after - cache_files_before)) new files, uploading $CACHE_KEY"
-    tar -czf /tmp/warp-cache.tar.gz -C "$WARP_DIR" . && python3 - "$CACHE_KEY" <<'PY' || note "warp cache upload failed"
+    (cd "$WARP_DIR" && find . -type f \( -name '*.cubin' -o -name '*.meta' \) -print0 | tar --null -czf /tmp/warp-cache.tar.gz -T -) && python3 - "$CACHE_KEY" <<'PY' || note "warp cache upload failed"
 import os, sys
 from huggingface_hub import upload_file
 upload_file(path_or_fileobj="/tmp/warp-cache.tar.gz", path_in_repo=sys.argv[1], repo_id=os.environ["HF_REPO"],
