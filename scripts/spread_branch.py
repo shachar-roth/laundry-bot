@@ -75,7 +75,8 @@ def main() -> int:
         item, seed = state.name.split("_")[0], int(state.name.split("_")[1][1:])
         tag = f"{state.stem}_p{rank}_r{rep}"
         cmd = ["--item", item, "--seed", str(seed), "--strategy", "edge", "--force-pick", str(rank), "--spreads", "1",
-                     "--max-attempts", "1", "--max-time", "250", "--start-state", str(state), "--no-images", "--tag", tag, "--out", str(trials)]
+                     "--max-attempts", "1", "--max-time", "250", "--start-state", str(state), "--no-images", "--tag", tag, "--out", str(trials),
+               "--dump-decision", str(out / "decisions" / f"{tag}.npz")]
         code = call(cmd, out / f"{tag}.log")
         f = trials / f"{tag}.json"
         if not f.exists():  # e.g. a rare EGL render error: try once more

@@ -42,6 +42,9 @@ def main() -> None:
     ap.add_argument("--force-pick", type=int, default=None, help="always spread by the k-th candidate (hand-score order)")
     ap.add_argument("--tag", default=None, help="file name stem (default item_sSEED_strategy)")
     ap.add_argument("--max-attempts", type=int, default=None, help="stop after this many spread attempts (grasp failures count)")
+    ap.add_argument("--dump-decision", type=Path, default=None,
+                    help="save what the robots saw at the first edge choice (height map, outline, candidates) to this .npz")
+    ap.add_argument("--decision-only", action="store_true", help="stop right after the first edge choice (with --dump-decision)")
     ap.add_argument("--no-images", action="store_true")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -88,6 +91,27 @@ def main() -> None:
             np.savez(args.save_states / f"{tag}_after{len(trace) - 1}.npz", positions=cloth.positions(), coverage=trace[-1])
 
     d.on_spread = on_spread
+    decided = []
+
+    def on_decision(name, v, home, cands, hm):
+        if decided or args.dump_decision is None:
+            return
+        decided.append(True)
+        args.dump_decision.parent.mkdir(parents=True, exist_ok=True)
+        pieces = v.piece_outlines or [v.outline]
+        np.savez_compressed(
+            args.dump_decision, coverage=trace[-1], home=home, area=v.area, n_pieces=v.pieces,
+            outline=np.concatenate(pieces), piece_len=np.array([len(p) for p in pieces]),
+            inner=v.inner_points if v.inner_points is not None else np.zeros((0, 2)),
+            hm_lo=hm.lo if hm else np.zeros(2), hm_res=hm.res if hm else 0.0,
+            hm_height=hm.height if hm else np.zeros((0, 0)), hm_excess=hm.excess() if hm else np.zeros((0, 0)),
+            grabs=np.array([c["grabs"] for c in cands], float).reshape(-1, 2, 2),
+            normals=np.array([c["n"] for c in cands], float).reshape(-1, 2),
+            scores=np.array([c["score"] for c in cands], float),
+            features=json.dumps([c["features"] for c in cands]),
+        )
+
+    d.on_decision = on_decision
 
     def task():
         yield from d._start()
@@ -110,6 +134,8 @@ def main() -> None:
             error = str(e)
             break
         if args.max_attempts and len(trace) - 1 >= args.max_attempts:
+            break
+        if args.decision_only and decided:
             break
     if not args.no_images and before is not None:
         after = draw_overlay(d, camera.capture())

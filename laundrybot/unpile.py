@@ -61,6 +61,7 @@ class Unpiler(Director):
         self.scorer: EdgeScorer | None = None
         self.rng = np.random.default_rng(0)
         self.FORCE_PICK: int | None = None  # data collection: always take the k-th candidate
+        self.on_decision = None  # data collection: called with (name, view, home, candidates, height map)
 
     # ------------------------------------------------------------ perception
     def observe_items(self) -> Task:
@@ -406,6 +407,8 @@ class Unpiler(Director):
             c["features"]["hand_score"] = c["score"]
             for kind in ("towel", "shirt", "pants"):  # garment type (from its shape on a real robot)
                 c["features"][f"is_{kind}"] = float(name == kind)
+        if self.on_decision:
+            self.on_decision(name, v, home, cands, hm)
         pick = 0
         if self.FORCE_PICK is not None:
             pick = min(self.FORCE_PICK, len(cands) - 1)
