@@ -47,6 +47,12 @@ python scripts/cloud/runpod_launch.py cleanup                  # delete all our 
 - **Try a package change without rebuilding**: `--pip "newton==1.9.0"` installs
   it on the machine at start. Rebuild the image once it works (~2 min on GitHub).
 
+- **Start-up is fast:** the image ships Newton's GPU code pre-compiled for
+  RTX 30/40/50 generations, and machines share the rest through
+  `warp-cache/` in the results dataset (GPU code only; CPU code is tuned to
+  each processor). Simulator set-up on a fresh machine: ~85 s -> ~6.5 s.
+  GPU code must ask Warp for CUBIN (`wp.config.cuda_output = "cubin"`).
+
 First GPU results (RTX 4000 Ada, $0.28/h, 2026-11-29), a pile of three
 towel-sized cloths with real cloth-on-cloth contact:
 
