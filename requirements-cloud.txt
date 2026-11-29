@@ -1,4 +1,7 @@
 # Extra packages for the GPU machines (on top of requirements.txt)
-warp-lang==1.19.0
+#
+# Warp: the default PyPI build needs an R580+ (CUDA 13) driver; many Runpod
+# hosts run CUDA 12.x drivers, so we use NVIDIA's official CUDA 12 build.
+warp-lang @ https://github.com/NVIDIA/warp/releases/download/v1.19.0/warp_lang-1.19.0+cu12-py3-none-manylinux_2_28_x86_64.whl
 newton==1.8.0
 huggingface_hub>=0.30

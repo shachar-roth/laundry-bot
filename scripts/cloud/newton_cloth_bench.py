@@ -60,8 +60,10 @@ def main() -> None:
     ap.add_argument("--piles", type=int, default=1)
     ap.add_argument("--seconds", type=float, default=1.0, help="simulated seconds")
     ap.add_argument("--substeps", type=int, default=10)
+    ap.add_argument("--out", help="also append the JSON result to this file")
     args = ap.parse_args()
 
+    wp.config.quiet = True  # no per-kernel compile messages
     wp.init()
     t0 = time.time()
     model = build(args.piles, args.device)
@@ -105,7 +107,7 @@ def main() -> None:
     run = time.time() - t1
 
     q = s0.particle_q.numpy()
-    print(json.dumps({
+    result = {
         "device": str(wp.get_device(args.device)),
         "piles": args.piles,
         "particles": int(model.particle_count),
@@ -116,7 +118,11 @@ def main() -> None:
         "finite": bool(np.isfinite(q).all()),
         "min_z": round(float(q[:, 2].min()), 4),
         "max_z": round(float(q[:, 2].max()), 4),
-    }))
+    }
+    print(json.dumps(result))
+    if args.out:
+        with open(args.out, "a") as f:
+            f.write(json.dumps(result) + "\n")
 
 
 if __name__ == "__main__":

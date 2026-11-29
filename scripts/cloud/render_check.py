@@ -19,5 +19,6 @@ t = time.time()
 for _ in range(20):
     img = cam.capture()
 dt = (time.time() - t) / 20
+cam.renderer.close()
 print(json.dumps({"ok": True, "backend": os.environ["MUJOCO_GL"], "resolution": list(img.shape[:2]),
                   "ms_per_frame": round(dt * 1000, 1), "mean_pixel": round(float(img.mean()), 1)}))
