@@ -222,9 +222,56 @@ laid out perfectly. Both strategies start from the same crumple.
 
 Edge finished higher on 13 of 15 garments. Towels get close to flat (up to
 0.97); shirts and pants are still only about half flat: sleeves and legs stay
-folded under, which an outline seen from above can't reveal. Next: pick edges
-using the wrist camera's close-up (where's a hidden fold?), and learn the
-choice from many such trials.
+folded under, which an outline seen from above can't reveal.
+
+### Learning which edge to grab (side-by-side trials)
+
+Before choosing, the wrist cameras survey the garment from above and build a
+1 cm height map (`HeightMap`, `laundrybot/spreading.py`): fabric higher than
+one layer means something is folded under. Every candidate edge gets numbers
+(outline shape + heights around it) and an edge-aligned image patch.
+
+Comparing edges across normal trials doesn't work: how crumpled the garment
+already is swamps the effect of the choice. So `scripts/spread_branch.py`
+saves the cloth state and tries **6 different edges from the very same
+state**, one spread each, plus the hand-written pick a second time to measure
+the sim's noise:
+
+```bash
+python scripts/cloud/runpod_launch.py run spread_branch --args "--seed-range 40 42 --picks 0 1 2 3 4 5 0 --rollout 2" --max-minutes 230   # ~3 h, ~$0.75 per machine
+python scripts/train_edge_scorer.py output/cloud/*-spread_branch                     # ridge on the numbers
+python scripts/train_edge_net.py --branches output/cloud/*-spread_branch --replays output/cloud/*-replay_decisions   # small CNN on the patches
+```
+
+Data: 108 garments (seeds 40-75), 334 states (the crumple + after 1 and 2
+spreads), ~2,300 spreads, ~$9 on 12 rented GPUs. Gain = increase in flat
+fraction from one spread. Scored on garments the models never saw
+(cross-validated by garment):
+
+| how the edge is chosen | gain per spread |
+|---|---|
+| average edge | +0.071 |
+| hand-written score (default) | +0.081 |
+| small CNN on the image patches | +0.082 |
+| **ridge on the numbers** (`edge-learned`) | **+0.087** |
+| best of the 6 edges tried (needs hindsight) | +0.155 |
+
+- The sim is repeatable (the same edge twice differs by ~0.02), so the gap to
+  the best edge is real, but a single look from above barely predicts it.
+- Ridge beats the hand rule on every fold split tried (+0.004 to +0.008), but
+  every 95% interval includes 0: a trend, not a proven win. So `edge` stays
+  the default and `edge-learned` (model in `laundrybot/models/edge_scorer.json`)
+  is opt-in. Towels and pants gain most; shirts not at all.
+- The CNN went from clearly worse (+0.065 with half the data) to a tie, so
+  more data helps it. It isn't saved yet.
+- On a very crumpled garment (most states are under half flat) nearly all of
+  it is thicker than one layer, so the height map shows little difference
+  between one edge and another.
+
+Next: **test an edge before committing to it** - grab, lift ~10 cm, watch with
+the cameras how much fabric comes up and how fast it goes taut, and put it
+down and try another if it looks poor. A few seconds of robot time, no new
+hardware.
 
 ### Staying in view
 
@@ -271,4 +318,5 @@ the ceiling camera's ~1 cm.
 | Towel starts laid flat | Laundry arrives crumpled | Flattening / unfolding is its own (harder) task, next big milestone |
 | Robots avoid each other with simple keep-out squares, and take turns when routes cross | Furniture, pets, more robots | Proper multi-robot planner |
 | Arm reaches forward only (planar, 3 pitch joints) | SO-101 also has pan + wrist roll | Add when needed; the base turning covers it for now |
+| Wrist cameras give exact depth (sim renders it) | SO-101 wrist cameras are plain RGB; cheap stereo or depth-from-motion is noisy | Learn depth from the two robots' views (or a tiny stereo pair); the edge models must be retrained on noisy heights |
 | Cloth simulated as stretch-free mesh, no bending stiffness | Real fabrics vary a lot | Fine for planning; real behaviour comes from real data |
