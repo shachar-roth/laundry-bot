@@ -18,6 +18,26 @@ if [ -n "${EXTRA_PIP:-}" ]; then  # try package changes without rebuilding the i
 fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1 || true
 note "gpu: $(cat "$OUT/gpu.txt")"
+# Shared Warp kernel cache: compiled GPU code for this GPU generation, kept in
+# the Hugging Face dataset. Download what earlier machines compiled; upload
+# anything new at the end. Keyed by Warp + Newton version and GPU generation.
+CACHE_KEY=$(python3 -c "
+import subprocess, warp, newton
+arch = subprocess.run(['nvidia-smi', '--query-gpu=compute_cap', '--format=csv,noheader'], capture_output=True, text=True).stdout.split()[0].replace('.', '')
+print(f'warp-cache/warp-{warp.__version__}-newton-{newton.__version__}-sm{arch}.tar.gz')" 2>/dev/null || true)
+WARP_DIR="${WARP_CACHE_PATH:-$HOME/.cache/warp}"
+mkdir -p "$WARP_DIR"
+if [ -n "$CACHE_KEY" ]; then
+    python3 - "$CACHE_KEY" "$WARP_DIR" <<'PY' && note "warp cache: downloaded $CACHE_KEY" || note "warp cache: none yet for $CACHE_KEY"
+import os, sys, tarfile
+from huggingface_hub import hf_hub_download
+path = hf_hub_download(os.environ["HF_REPO"], sys.argv[1], repo_type="dataset")
+with tarfile.open(path) as t:
+    t.extractall(sys.argv[2], filter="data")
+PY
+fi
+cache_files_before=$(find "$WARP_DIR" -type f | wc -l)
+
 start=$(date +%s)
 # shellcheck disable=SC2086
 timeout "${MAX_MINUTES}m" bash "scripts/cloud/jobs/${JOB}.sh" "$OUT" ${JOB_ARGS:-} >> "$OUT/log.txt" 2>&1
@@ -31,6 +51,16 @@ json.dump({"exit_code": int(sys.argv[1]), "seconds": int(sys.argv[2]), "gpu": gp
            "self_delete_key_present": bool(os.environ.get("RUNPOD_API_KEY"))},
           open("/workspace/out/DONE.json", "w"))
 PY
+cache_files_after=$(find "$WARP_DIR" -type f | wc -l)
+if [ -n "$CACHE_KEY" ] && [ "$cache_files_after" -gt "$cache_files_before" ]; then
+    note "warp cache: $((cache_files_after - cache_files_before)) new files, uploading $CACHE_KEY"
+    tar -czf /tmp/warp-cache.tar.gz -C "$WARP_DIR" . && python3 - "$CACHE_KEY" <<'PY' || note "warp cache upload failed"
+import os, sys
+from huggingface_hub import upload_file
+upload_file(path_or_fileobj="/tmp/warp-cache.tar.gz", path_in_repo=sys.argv[1], repo_id=os.environ["HF_REPO"],
+            repo_type="dataset", commit_message=f"warp cache {sys.argv[1]}")
+PY
+fi
 python3 - <<'PY' || note "upload to Hugging Face failed"
 import os
 from huggingface_hub import upload_folder
