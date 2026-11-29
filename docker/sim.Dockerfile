@@ -48,6 +48,16 @@ RUN --mount=type=secret,id=extra_ca,required=false \
     if [ -s /run/secrets/extra_ca ]; then export SSL_CERT_FILE=/run/secrets/extra_ca UV_NATIVE_TLS=1; fi; \
     uv pip install --no-cache -r /tmp/requirements-cloud.txt
 
+# Pre-compile Newton's GPU code for the GPU generations in the launcher's lists
+# (86 = RTX 30 / A-series, 89 = RTX 40 / Ada / L40S, 120 = RTX 50), so machines
+# skip ~70 s of compiling. No GPU needed: Warp compiles for a named generation.
+# Machines still compile the few kernels Newton generates from scene data (~5 s).
+ENV WARP_CACHE_PATH=/opt/warp-cache
+COPY docker/warp_modules.txt scripts/cloud/newton_cloth_bench.py scripts/cloud/warp_precompile.py /opt/laundry/precompile/
+RUN CUDA_VISIBLE_DEVICES="" python3 /opt/laundry/precompile/warp_precompile.py \
+        --arch 86 89 120 --modules-from /opt/laundry/precompile/warp_modules.txt \
+    && du -sh /opt/warp-cache
+
 COPY docker/bootstrap.sh /opt/laundry/bootstrap.sh
 WORKDIR /workspace
 CMD ["bash", "/opt/laundry/bootstrap.sh"]

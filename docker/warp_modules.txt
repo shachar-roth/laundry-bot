@@ -1,0 +1,11 @@
+# Warp modules a Newton cloth run loads on the GPU (from a cold GPU run, 2026-11-29).
+# docker/sim.Dockerfile pre-compiles these. Regenerate with jobs/warp_cache_experiment.sh
+# after a Newton/Warp upgrade (gpu_modules.txt in its results).
+make_solve_elasticity_tile__locals__solve_elasticity_tile_kernel_b651c0de
+narrow_phase_primitive_write_contact_False_False_False
+newton._src.geometry.bvh
+newton._src.geometry.kernels
+newton._src.geometry.narrow_phase
+newton._src.sim.collide
+newton._src.solvers.vbd.particle_vbd_kernels
+newton._src.solvers.vbd.rigid_vbd_kernels
