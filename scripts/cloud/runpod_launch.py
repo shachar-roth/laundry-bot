@@ -3,6 +3,7 @@
 
     python scripts/cloud/runpod_launch.py run gpu_check --gpus debug
     python scripts/cloud/runpod_launch.py run unpile --gpus batch --args "--seed 3" --max-minutes 60
+    python scripts/cloud/runpod_launch.py run gpu_check --pip "newton==1.9.0"   # try a package change first
     python scripts/cloud/runpod_launch.py status      # list our machines
     python scripts/cloud/runpod_launch.py cleanup     # delete all our machines
 
@@ -178,6 +179,7 @@ def run(args) -> int:
             "REPO": REPO,
             "GIT_REF": sha,
             "HF_REPO": HF_REPO,
+            "EXTRA_PIP": args.pip,
             # Runpod fills these in from the secrets you saved in its settings
             "GITHUB_TOKEN": "{{ RUNPOD_SECRET_github_token }}",
             "HF_TOKEN": "{{ RUNPOD_SECRET_laundry-bot-runs-token }}",
@@ -255,6 +257,7 @@ def main() -> int:
     r.add_argument("--gpus", default="debug", help=f"one of {list(GPU_LISTS)} or a comma-separated list of RunPod GPU names")
     r.add_argument("--args", default="", help="arguments passed to the job script")
     r.add_argument("--max-minutes", type=int, default=30)
+    r.add_argument("--pip", default="", help='extra packages to install on the machine first, e.g. "newton==1.9.0" (try before rebuilding the image)')
     r.add_argument("--cloud", default="any", choices=["any", "secure", "community"])
     r.add_argument("--image", default=IMAGE)
     r.add_argument("--registry-auth", default="", help="Runpod registry-credential id, if the image is private")

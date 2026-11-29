@@ -36,5 +36,6 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/laundry-bot-sim:latest
             ghcr.io/${{ github.repository_owner }}/laundry-bot-sim:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # layer cache kept next to the image (GitHub's own cache is size-limited and evicts)
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/laundry-bot-sim:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/laundry-bot-sim:buildcache,mode=max

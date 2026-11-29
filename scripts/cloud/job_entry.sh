@@ -10,6 +10,12 @@ mkdir -p "$OUT"
 note() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT/log.txt"; }
 
 note "job $JOB (${JOB_ARGS:-no args}), limit ${MAX_MINUTES} min"
+if [ -n "${EXTRA_PIP:-}" ]; then  # try package changes without rebuilding the image
+    note "installing extra packages: $EXTRA_PIP"
+    # shellcheck disable=SC2086
+    if command -v uv > /dev/null; then uv pip install $EXTRA_PIP >> "$OUT/log.txt" 2>&1; else pip install -q $EXTRA_PIP >> "$OUT/log.txt" 2>&1; fi \
+        || note "extra package install FAILED"
+fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1 || true
 note "gpu: $(cat "$OUT/gpu.txt")"
 start=$(date +%s)
