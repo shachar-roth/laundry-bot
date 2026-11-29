@@ -10,6 +10,12 @@ closed loop. It folds a towel in half twice, a T-shirt with the standard
 retail fold (left side in, right side in, hem to collar), and trousers (leg
 over leg, hems to waist, in half again).
 
+## Principles
+
+1. **Single-arm robots only** - more capability comes from more single-arm
+   robots cooperating, never from a two-armed robot.
+2. **Cheap hardware, hard problems solved in software** (including AI).
+
 ## Run it
 
 ```bash
