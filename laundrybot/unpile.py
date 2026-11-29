@@ -24,6 +24,8 @@ from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, m
 from .kinematics import Unreachable, arm_ik
 from .perception import ClothDetector, ClothObservation
 from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features
+from .edge_net import EdgeNet, edge_patch
+from .edge_net import scalars as edge_scalars
 
 
 class Unpiler(Director):
@@ -59,6 +61,7 @@ class Unpiler(Director):
         self.spread_log: list[dict] = []  # one entry per edge spread: strategy, features of the chosen edge...
         self.height_maps: list = []  # (name, HeightMap) from wrist surveys
         self.scorer: EdgeScorer | None = None
+        self.edge_net: EdgeNet | None = None
         self.rng = np.random.default_rng(0)
         self.FORCE_PICK: int | None = None  # data collection: always take the k-th candidate
         self.on_decision = None  # data collection: called with (name, view, home, candidates, height map)
@@ -399,7 +402,7 @@ class Unpiler(Director):
         if not cands:
             return None, entry
         hm = None
-        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore") or self.FORCE_PICK is not None:
+        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore", "edge-net") or self.FORCE_PICK is not None:
             hm = yield from self.survey(name, v)
         for c in cands:
             c["features"] = edge_features(c["grabs"][0], c["grabs"][1], c["n"], v.inner_points, v.outline, v.area,
@@ -412,6 +415,15 @@ class Unpiler(Director):
         pick = 0
         if self.FORCE_PICK is not None:
             pick = min(self.FORCE_PICK, len(cands) - 1)
+        elif self.SPREAD_STRATEGY == "edge-net":
+            self.edge_net = self.edge_net or EdgeNet.load()
+            if self.edge_net is not None and hm is not None:
+                pieces = v.piece_outlines or [v.outline]
+                ex = hm.excess()
+                preds = [self.edge_net.predict(edge_patch(c["grabs"][0], c["grabs"][1], c["n"], pieces, hm.lo, hm.res, ex),
+                                               edge_scalars(c["features"])) for c in cands]
+                pick = int(np.argmax(preds))
+                entry["predicted"] = round(preds[pick], 4)
         elif self.SPREAD_STRATEGY == "edge-learned":
             self.scorer = self.scorer or EdgeScorer.load()
             if self.scorer is not None:

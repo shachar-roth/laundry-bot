@@ -31,7 +31,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge", "edge-learned", "edge-explore"])
+    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net"])
     ap.add_argument("--model", type=Path, default=None, help="edge-learned: scorer file (default: the one in the package)")
     ap.add_argument("--spreads", type=int, default=6)
     ap.add_argument("--max-time", type=float, default=400.0)
@@ -79,7 +79,12 @@ def main() -> None:
     if args.model is not None:
         from ..spreading import EdgeScorer
 
-        d.scorer = EdgeScorer.load(args.model)
+        if args.strategy == "edge-net":
+            from ..edge_net import EdgeNet
+
+            d.edge_net = EdgeNet.load(args.model)
+        else:
+            d.scorer = EdgeScorer.load(args.model)
 
     def on_spread(name):
         trace.append(coverage())

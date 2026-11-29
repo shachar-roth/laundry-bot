@@ -237,3 +237,26 @@ def test_height_map_finds_a_double_layer_and_edge_features_see_it():
     folded_edge = edge_features([0.15, -0.15], [0.15, 0.15], [-1, 0], **kw)
     plain_edge = edge_features([-0.15, -0.15], [-0.15, 0.15], [1, 0], **kw)
     assert folded_edge["thick_band"] > 0.8 and plain_edge["thick_band"] < 0.2
+
+
+def test_edge_patch_and_conv():
+    from laundrybot.edge_net import INTO, SIZE, _conv, edge_patch
+
+    # a 0.6 m square of fabric; spread it by its bottom edge (n = +y into the fabric)
+    sq = np.array([[0, 0], [0.6, 0], [0.6, 0.6], [0, 0.6]], float)
+    hm_lo, res = np.array([-0.1, -0.1]), 0.01
+    ex = np.zeros((81, 81))
+    ex[40:50, 40:50] = 0.012  # a fold, 2 layers thick
+    p = edge_patch([0.0, 0.0], [0.6, 0.0], [0.0, 1.0], [sq], hm_lo, res, ex)
+    row = lambda b: int((b - INTO[0]) / (INTO[1] - INTO[0]) * SIZE)
+    assert p[0, row(0.3), SIZE // 2] == 1 and p[0, row(-0.1), SIZE // 2] == 0  # fabric in front of the edge only
+    assert p[1].max() > 0.3 and p[3].sum() > 0
+    # same edge given the other way round: the same patch, mirrored
+    q = edge_patch([0.6, 0.0], [0.0, 0.0], [0.0, 1.0], [sq], hm_lo, res, ex)
+    assert np.allclose(p, q) or np.allclose(p, q[:, :, ::-1])
+    # numpy conv matches a direct loop
+    rng = np.random.default_rng(0)
+    x, w, b = rng.normal(size=(2, 5, 6)), rng.normal(size=(3, 2, 3, 3)), rng.normal(size=3)
+    xp = np.pad(x, ((0, 0), (1, 1), (1, 1)))
+    ref = np.array([[[np.sum(xp[:, i:i + 3, j:j + 3] * w[o]) + b[o] for j in range(6)] for i in range(5)] for o in range(3)])
+    assert np.allclose(_conv(x, w, b), ref)
