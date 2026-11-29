@@ -21,18 +21,19 @@ from .pile import DEFAULT_CONTACT_KE, DEFAULT_MATERIAL, DENSITY, Material
 class NewtonCloth:
     def __init__(self, rest: list[np.ndarray], tris: list[np.ndarray], device: str, material: Material = DEFAULT_MATERIAL,
                  friction: float = 0.8, contact_ke: float = DEFAULT_CONTACT_KE, fps: float = 50.0, substeps: int = 10,
-                 radius: float = 0.004):
+                 radius: float = 0.004, names: list[str] | None = None):
         assert substeps % 2 == 0  # even, so the state buffers end up where they started
         wp.config.cuda_output = "cubin"
         builder = newton.ModelBuilder()
         builder.add_ground_plane()
         self.starts = []
+        names = names or ITEMS[: len(rest)]
         for k, (P, T) in enumerate(zip(rest, tris)):
             self.starts.append(builder.particle_count)
             builder.add_cloth_mesh(
                 pos=wp.vec3(0.0, 0.0, 0.0), rot=wp.quat_identity(), scale=1.0, vel=wp.vec3(0.0, 0.0, 0.0),
                 vertices=[wp.vec3(*map(float, p)) for p in P], indices=[int(i) for i in T.ravel()],
-                density=DENSITY[ITEMS[k]], tri_ke=material.tri_ke, tri_ka=material.tri_ka, tri_kd=material.tri_kd,
+                density=DENSITY[names[k]], tri_ke=material.tri_ke, tri_ka=material.tri_ka, tri_kd=material.tri_kd,
                 edge_ke=material.edge_ke, edge_kd=material.edge_kd, particle_radius=radius,
             )
         builder.color(include_bending=True)
@@ -151,9 +152,11 @@ class NewtonCloth:
         return (unit * (self.material.tri_ke * ext)[:, None]).sum(axis=0) if len(d) else np.zeros(3)
 
 
-def build_pile(cloth: NewtonCloth, dropper_vertices: dict[int, int], seed: int) -> None:
-    """The MuJoCo pile's drop schedule (laundrybot.sim.pile.build_pile), on Newton cloth."""
+def build_pile(cloth: NewtonCloth, dropper_vertices: dict[int, int], seed: int, centre=PILE_CENTRE) -> None:
+    """The MuJoCo pile's drop schedule (laundrybot.sim.pile.build_pile), on
+    Newton cloth. With a single garment this just crumples it at `centre`."""
     rng = np.random.default_rng(seed + 2000)
+    centre = np.asarray(centre, float)
     pos = {"t": None}
 
     def move(target, seconds):
@@ -170,28 +173,29 @@ def build_pile(cloth: NewtonCloth, dropper_vertices: dict[int, int], seed: int) 
         for _ in range(max(1, int(seconds / cloth.frame_dt))):
             cloth.frame()
 
-    for k in drop_order(seed):
+    for k in [k for k in drop_order(seed) if k < len(cloth.starts)]:
         v = cloth.starts[k] + dropper_vertices[k]
         pos["t"] = cloth.positions()[v].copy()
         cloth.hold("dropper", [v], pos["t"][None])
         move([pos["t"][0], pos["t"][1], 1.1], 1.2)
         off = rng.uniform(-0.15, 0.15, 2)
-        move([PILE_CENTRE[0] + off[0], PILE_CENTRE[1] + off[1], 1.1], 1.6)
-        move([PILE_CENTRE[0] + off[0], PILE_CENTRE[1] + off[1], 0.3 + rng.uniform(0, 0.2)], 0.8)
+        move([centre[0] + off[0], centre[1] + off[1], 1.1], 1.6)
+        move([centre[0] + off[0], centre[1] + off[1], 0.3 + rng.uniform(0, 0.2)], 0.8)
         cloth.release("dropper")
         wait(1.0)
     wait(1.5)
 
 
-def load_or_build_pile(cloth: NewtonCloth, dropper_vertices: dict[int, int], seed: int, cache_dir: Path, log=print) -> None:
-    path = cache_dir / f"newton_pile_seed{seed}.npz"
+def load_or_build_pile(cloth: NewtonCloth, dropper_vertices: dict[int, int], seed: int, cache_dir: Path, log=print,
+                       centre=PILE_CENTRE, tag: str = "") -> None:
+    path = cache_dir / f"newton_pile{tag}_seed{seed}.npz"
     if path.exists():
         P = np.load(path)["positions"]
         if P.shape == cloth.positions().shape:
             cloth.set_positions(P)
             log(f"pile: loaded from {path.name}")
             return
-    build_pile(cloth, dropper_vertices, seed)
+    build_pile(cloth, dropper_vertices, seed, centre)
     cache_dir.mkdir(parents=True, exist_ok=True)
     np.savez(path, positions=cloth.positions())
     log(f"pile: built on Newton and saved to {path.name}")

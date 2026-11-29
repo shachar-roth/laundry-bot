@@ -14,8 +14,10 @@ the same place (`Unpiler.observe_items`).
 """
 from __future__ import annotations
 
+import itertools
 import math
 
+import cv2
 import numpy as np
 
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
@@ -35,6 +37,10 @@ class Unpiler(Director):
     PULL_SPEED = 0.05
     SWEEP = 0.35  # sideways sweep while laying the item down
     MAX_SPREADS = 4
+    SPREAD_STRATEGY = "diagonal"  # or "edge" (see edge_spread_once)
+    EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
+    EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
+    EDGE_STRAIGHTEN = 0.25  # max pull along the edge to straighten it
 
     def __init__(self, K, floor_markers, robots, geometry, items: dict[str, tuple[int, int]], spots, log=print):
         super().__init__(K, floor_markers, robots, geometry, log)
@@ -44,6 +50,7 @@ class Unpiler(Director):
         self.spot_of: dict[str, int] = {}
         self.history: dict[str, list[float]] = {}  # visible area after each step
         self.tension_traces: dict[str, list] = {}  # (backed off m, pull rise N) while pulling taut
+        self.on_spread = None  # optional callback(name) after every spread attempt (evaluation)
 
     # ------------------------------------------------------------ perception
     def observe_items(self) -> Task:
@@ -192,42 +199,7 @@ class Unpiler(Director):
             p, out = self.pose(r).xy, -self.pose(r).heading
             room[i] = max((d for d in np.linspace(0, self.PULL_MAX, 19) if self.in_bounds(p + out * d, 0.05)), default=0.0)
         puller = int(np.argmax(room))
-        anchor = 1 - puller
-        robots[puller].status, robots[anchor].status = "pulling taut", "anchoring"
-        start = self.pose(robots[puller]).xy.copy()
-        outward = -self.pose(robots[puller]).heading
-        yield from self.wait(0.5)  # let the lifted cloth stop swinging
-        readings = []
-        for _ in range(5):
-            readings.append(np.linalg.norm(robots[anchor].driver.gripper_force()[:2]))
-            yield
-        base = float(np.mean(readings))
-        rise, recent, trace = 0.0, [], []
-        for _ in range(int(room[puller] / self.PULL_SPEED / CTRL_DT) + 10):
-            recent = (recent + [np.linalg.norm(robots[anchor].driver.gripper_force()[:2])])[-self.TENSION_SMOOTH:]
-            rise = float(np.mean(recent)) - base
-            moved_now = float(np.linalg.norm(self.pose(robots[puller]).xy - start))
-            trace.append((round(moved_now, 3), round(rise, 2)))
-            if self.TENSION_SLOPE is not None:  # taut = the pull climbs steeply as we back off
-                older = [t for t in trace if moved_now - t[0] >= 0.02]
-                slope = (rise - older[-1][1]) / max(moved_now - older[-1][0], 1e-6) if older else 0.0
-                taut = slope > self.TENSION_SLOPE
-            else:
-                taut = rise > self.TENSION_N and moved_now >= self.TENSION_MIN_PULL
-            if taut or moved_now >= room[puller]:
-                rise = max(rise, self.TENSION_N + 1e-6) if taut else rise
-                break
-            self._send_world_velocity(robots[puller], outward * self.PULL_SPEED, 0.0)
-            self.stop(robots[anchor])
-            yield
-        self.tension_traces.setdefault(name, []).append({"base": round(base, 2), "trace": trace})
-        for r in robots:
-            self.stop(r)
-        moved = np.linalg.norm(self.pose(robots[puller]).xy - start)
-        self.log(
-            f"{name}: {robots[puller].driver.name} backed {moved:.2f} m until "
-            f"{'the anchor felt +%.1f N' % rise if rise > self.TENSION_N else 'out of room'}"
-        )
+        yield from self.pull_taut(name, robots[puller], robots[1 - puller], -self.pose(robots[puller]).heading, room[puller])
 
         # sweep sideways while lowering: the hanging part lies down flat
         for r in robots:
@@ -250,6 +222,147 @@ class Unpiler(Director):
         self.fold_line, self.keypoints = None, {}
         return True
 
+    def pull_taut(self, name: str, puller: RobotState, anchor: RobotState, direction: np.ndarray, max_dist: float) -> Task:
+        """Move `puller` along `direction` until the fabric between it and the
+        still `anchor` is tight (the anchor's pull climbs steeply) or max_dist."""
+        puller.status, anchor.status = "pulling taut", "anchoring"
+        start = self.pose(puller).xy.copy()
+        yield from self.wait(0.5)  # let the lifted cloth stop swinging
+        readings = []
+        for _ in range(5):
+            readings.append(np.linalg.norm(anchor.driver.gripper_force()[:2]))
+            yield
+        base = float(np.mean(readings))
+        rise, recent, trace, taut = 0.0, [], [], False
+        for _ in range(int(max_dist / self.PULL_SPEED / CTRL_DT) + 10):
+            recent = (recent + [np.linalg.norm(anchor.driver.gripper_force()[:2])])[-self.TENSION_SMOOTH:]
+            rise = float(np.mean(recent)) - base
+            moved_now = float(np.linalg.norm(self.pose(puller).xy - start))
+            trace.append((round(moved_now, 3), round(rise, 2)))
+            if self.TENSION_SLOPE is not None:  # taut = the pull climbs steeply as we move
+                older = [t for t in trace if moved_now - t[0] >= 0.02]
+                slope = (rise - older[-1][1]) / max(moved_now - older[-1][0], 1e-6) if older else 0.0
+                taut = slope > self.TENSION_SLOPE
+            else:
+                taut = rise > self.TENSION_N and moved_now >= self.TENSION_MIN_PULL
+            if taut or moved_now >= max_dist:
+                break
+            self._send_world_velocity(puller, direction * self.PULL_SPEED, 0.0)
+            self.stop(anchor)
+            yield
+        self.tension_traces.setdefault(name, []).append({"base": round(base, 2), "trace": trace})
+        self.stop(puller)
+        self.stop(anchor)
+        moved = np.linalg.norm(self.pose(puller).xy - start)
+        self.log(f"{name}: {puller.driver.name} pulled {moved:.2f} m until {'taut' if taut else 'out of room'}")
+
+    # ------------------------------------------------------- edge strategy
+    def plan_edge_spread(self, v: ClothObservation):
+        """Two neighbouring corners of the visible outline that form an edge with
+        most of the fabric on one side. Returns (grabs, stages, n) where n points
+        from the edge toward the bulk of the fabric, or None."""
+        if v.inner_points is None or len(v.inner_points) < 20:
+            return None
+        outline = max(v.piece_outlines or [v.outline], key=len)
+        poly = cv2.approxPolyDP((outline * 1000).astype(np.float32).reshape(-1, 1, 2), 25.0, True).reshape(-1, 2) / 1000.0
+        if len(poly) < 3:
+            return None
+        signed = 0.5 * np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1])
+        corners = []
+        for k in range(len(poly)):
+            a, b, c = poly[k - 1], poly[k], poly[(k + 1) % len(poly)]
+            ea, ec = a - b, c - b
+            ang = math.degrees(math.acos(np.clip(ea @ ec / (np.linalg.norm(ea) * np.linalg.norm(ec) + 1e-9), -1, 1)))
+            convex = np.sign((b - a)[0] * (c - b)[1] - (b - a)[1] * (c - b)[0]) == np.sign(signed)
+            if convex and ang < 140:
+                corners.append(b)
+        if len(corners) < 2:
+            corners = list(poly)
+        inner = v.inner_points
+        centre = inner.mean(axis=0)
+        sep_min = 2 * self.g.footprint_radius + 0.06
+        best = None
+        for i, j in itertools.combinations(range(len(corners)), 2):
+            pi, pj = np.asarray(corners[i]), np.asarray(corners[j])
+            d = float(np.linalg.norm(pj - pi))
+            if not 0.18 <= d <= 0.8:
+                continue
+            u = (pj - pi) / d
+            n = np.array([-u[1], u[0]])
+            if (centre - pi) @ n < 0:
+                n = -n  # toward the bulk
+            frac = float(np.mean((inner - pi) @ n > -0.02))
+            if frac < 0.8:
+                continue
+            # angle the robots outward until their bases clear each other
+            for theta in np.radians(np.arange(0, 61, 5)):
+                ni = np.array([math.cos(theta) * n[0] + math.sin(theta) * u[0], math.cos(theta) * n[1] + math.sin(theta) * u[1]])
+                nj = np.array([math.cos(theta) * n[0] - math.sin(theta) * u[0], math.cos(theta) * n[1] - math.sin(theta) * u[1]])
+                si, sj = pi - ni * self.REACH, pj - nj * self.REACH
+                if np.linalg.norm(si - sj) >= sep_min:
+                    break
+            else:
+                continue
+            ends = [si - n * self.EDGE_DRAG, sj - n * self.EDGE_DRAG]
+            if not all(self.in_bounds(p, 0.05) for p in [si, sj] + ends):
+                continue
+            if self.others and self._clearance(np.array([si, sj] + ends), self.others) < self.g.footprint_radius:
+                continue
+            score = d * frac
+            if best is None or score > best[0]:
+                stages = [Pose2D(si[0], si[1], math.atan2(ni[1], ni[0])), Pose2D(sj[0], sj[1], math.atan2(nj[1], nj[0]))]
+                best = (score, [pi, pj], stages, n)
+        return None if best is None else best[1:]
+
+    def edge_spread_once(self, name: str) -> Task:
+        v = self.focus(name)
+        plan = self.plan_edge_spread(v)
+        if plan is None:
+            self.log(f"{name}: no edge to spread by")
+            return False
+        grabs, stages, n = plan
+        robots = self.robots[:2]
+        if sum(np.linalg.norm(self.pose(r).xy - s.xy) for r, s in zip(robots[::-1], stages)) < sum(
+            np.linalg.norm(self.pose(r).xy - s.xy) for r, s in zip(robots, stages)
+        ):
+            robots = robots[::-1]
+        self.keypoints = {"edge 1": grabs[0], "edge 2": grabs[1]}
+        self.fold_line = (grabs[0], grabs[1])
+        yield from self.drive_all(list(zip(robots, stages)))
+        ok = yield from parallel(*(self.pick(r, g, inset=0.0, touch=True, refine="corner", detector=self.detectors[name])
+                                   for r, g in zip(robots, grabs)))
+        if not all(ok):
+            self.log(f"{name}: edge grasp failed {ok}")
+            yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+            return False
+        yield from parallel(*(self.move_arm(r, r.tip[0], self.EDGE_LIFT, speed=0.2) for r in robots))
+        # straighten the edge: one robot pulls along it, away from the other
+        u = self.pose(robots[1]).xy - self.pose(robots[0]).xy
+        u /= max(np.linalg.norm(u), 1e-6)
+        yield from self.pull_taut(name, robots[1], robots[0], u, self.EDGE_STRAIGHTEN)
+        # unroll: both back away from the bulk together, drawing the fabric out flat
+        for r in robots:
+            r.status = "unrolling"
+        p0 = [self.pose(r).xy.copy() for r in robots]
+        yaws = [self.pose(r).yaw for r in robots]
+        dist = min(self.EDGE_DRAG, *[max((dd for dd in np.linspace(0, self.EDGE_DRAG, 15)
+                                           if self.in_bounds(p - n * dd, 0.05)), default=0.0) for p in p0])
+        T = max(3.0, dist / 0.08)
+        steps = int(T / CTRL_DT)
+        for k in range(1, steps + 1):
+            s, ds = min_jerk(k / steps)
+            for r, p, yaw in zip(robots, p0, yaws):
+                target = p - n * dist * s
+                vel = -n * dist * ds / T + (target - self.pose(r).xy) * self.KP_POS
+                self._send_world_velocity(r, vel, float(np.clip(self.KP_YAW * wrap(yaw - self.pose(r).yaw), -1, 1)))
+                self.set_tip(r, r.tip[0], self.EDGE_LIFT + (self.PLACE_Z - self.EDGE_LIFT) * max(0.0, (s - 0.7) / 0.3))
+            yield
+        for r in robots:
+            self.stop(r)
+        yield from parallel(*(self.release_and_back_off(r, back=0.08) for r in robots))
+        self.fold_line, self.keypoints = None, {}
+        return True
+
     def flatten(self, name: str) -> Task:
         views = yield from self.observe_items()
         best = views[name].area
@@ -257,8 +370,10 @@ class Unpiler(Director):
         misses = 0
         for i in range(self.MAX_SPREADS + 2):
             self.phase = f"{name}: spreading it flat ({i + 1})"
-            ok = yield from self.spread_once(name)
+            ok = yield from (self.edge_spread_once(name) if self.SPREAD_STRATEGY == "edge" else self.spread_once(name))
             views = yield from self.observe_items()
+            if self.on_spread:
+                self.on_spread(name)
             area = views[name].area if name in views else 0.0
             self.history[name].append(area)
             self.log(f"{name}: visible area {best:.3f} -> {area:.3f} m^2")

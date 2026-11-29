@@ -1,0 +1,99 @@
+"""One flattening trial: crumple one garment (Newton cloth), let the robots try
+to spread it flat with a strategy, measure true flat coverage after each try.
+
+    python -m laundrybot.eval.spread_run --item shirt --seed 3 --strategy edge --out results/
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("MUJOCO_GL", "egl")
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import warp as wp  # noqa: E402
+
+from ..director import CTRL_DT, FoldFailed  # noqa: E402
+from ..metrics import covered_area  # noqa: E402
+from ..newtonsim.cloth import NewtonCloth, load_or_build_pile  # noqa: E402
+from ..sim.hybrid import HybridWorld  # noqa: E402
+from ..sim.pile import CRUMPLE_CENTRE, HUE_RANGES, crumple_scene  # noqa: E402
+from ..sim.world import SimCamera, SimWorld  # noqa: E402
+from ..unpile import Unpiler  # noqa: E402
+from ..viz import draw_overlay  # noqa: E402
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge"])
+    ap.add_argument("--spreads", type=int, default=4)
+    ap.add_argument("--max-time", type=float, default=400.0)
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    tag = f"{args.item}_s{args.seed}_{args.strategy}"
+    wp.config.quiet = True
+
+    spec = crumple_scene(args.item, args.seed)
+    flat_world = SimWorld(spec, seed=args.seed)
+    rest = [flat_world.vertex_positions()]
+    tris = [flat_world.garment_triangles(0)]
+    flat = covered_area(rest[0][:, :2], tris[0])
+    cloth = NewtonCloth(rest, tris, device="cuda" if wp.is_cuda_available() else "cpu", names=[args.item])
+    world = HybridWorld(spec, cloth, seed=args.seed)
+    load_or_build_pile(cloth, spec.dropper_vertices, args.seed, args.out.parent / "_crumples", log=lambda *_: None,
+                       centre=CRUMPLE_CENTRE, tag=f"_{args.item}")
+    world.sync_cloth()
+    coverage = lambda: round(covered_area(world.vertex_positions()[:, :2], tris[0]) / flat, 3)
+    trace = [coverage()]
+
+    camera = SimCamera(world)
+    d = Unpiler(camera.K, spec.floor_markers, world.robots, spec.geometry, {args.item: HUE_RANGES[args.item]}, [CRUMPLE_CENTRE],
+                log=lambda m: None)
+    d.TENSION_SMOOTH, d.TENSION_SLOPE = 3, 150.0  # Newton cloth (see run_unpile_demo.py)
+    d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
+    d.on_spread = lambda name: trace.append(coverage())
+
+    def task():
+        yield from d._start()
+        d.history[args.item] = []
+        yield from d.flatten(args.item)
+
+    t, wall0, error = task(), time.time(), None
+    before = None
+    while world.time < args.max_time:
+        world.step(CTRL_DT)
+        frame = camera.capture()
+        d.perceive(frame, world.time)
+        if before is None and d.cam.calibrated:
+            before = frame
+        try:
+            next(t)
+        except StopIteration:
+            break
+        except FoldFailed as e:
+            error = str(e)
+            break
+    after = draw_overlay(d, camera.capture())
+    crop = lambda img: cv2.resize(img[300:1140, 540:1380], (420, 420))
+    cv2.imwrite(str(args.out / f"{tag}.png"), np.hstack([crop(before), crop(after)])[:, :, ::-1])
+    res = {
+        "item": args.item, "seed": args.seed, "strategy": args.strategy, "error": error,
+        "coverage_trace": trace, "start": trace[0], "final": trace[-1], "best": max(trace),
+        "gain": round(trace[-1] - trace[0], 3), "spread_attempts": len(trace) - 1,
+        "sim_seconds": round(world.time, 1), "wall_seconds": round(time.time() - wall0, 1),
+        "wrist_corrections_cm": [round(100 * x, 1) for x in d.wrist_corrections],
+        "events": [f"{tt:6.1f}s {m}" for tt, m in d.events],
+    }
+    (args.out / f"{tag}.json").write_text(json.dumps(res, indent=1))
+    print(json.dumps({k: v for k, v in res.items() if k != "events"}))
+
+
+if __name__ == "__main__":
+    main()

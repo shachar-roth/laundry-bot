@@ -127,3 +127,21 @@ def load_or_build_pile(world, seed: int, cache_dir: Path, log=print) -> None:
     np.savez(path, qpos=world.data.qpos)
     world.data.time = 0.0
     log(f"pile: built and saved to {path.name}")
+
+
+def crumple_scene(item: str, seed: int) -> SceneSpec:
+    """One garment, to be crumpled at the middle of the room (for evaluating
+    flattening strategies). It starts laid flat at a spot; the dropper picks it
+    up by a random point and lets it fall at CRUMPLE_CENTRE."""
+    rng = np.random.default_rng(seed)
+    yaw = float(rng.uniform(-math.pi, math.pi))
+    kw = dict(self_collision=False, cloth_contacts=False)
+    garment = {"towel": TowelSpec, "shirt": ShirtSpec, "pants": PantsSpec}[item](
+        centre=SPOTS[0], yaw=yaw, rgba=COLOURS[item], **kw)
+    spec = pile_scene(seed)
+    spec.garments = [garment]
+    spec.dropper_vertices = {0: int(rng.integers(garment.n_vertices))}
+    return spec
+
+
+CRUMPLE_CENTRE = (0.0, 0.0)
