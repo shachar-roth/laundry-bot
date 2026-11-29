@@ -57,13 +57,21 @@ def label(img: np.ndarray, text: str) -> np.ndarray:
     return img
 
 
-def measure(pos: np.ndarray, slices, tris, flat) -> dict:
+def edge_stretch(P: np.ndarray, R: np.ndarray, T: np.ndarray) -> np.ndarray:
+    """Length / rest length of every triangle edge (real fabric stays within a few %)."""
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    return np.linalg.norm(P[e[:, 0]] - P[e[:, 1]], axis=1) / np.linalg.norm(R[e[:, 0]] - R[e[:, 1]], axis=1)
+
+
+def measure(pos: np.ndarray, slices, tris, flat, rest) -> dict:
     out = {"finite": bool(np.isfinite(pos).all()), "pile_height_m": round(float(pos[:, 2].max()), 3),
            "min_z_m": round(float(pos[:, 2].min()), 4)}
-    for k, (sl, T, f) in enumerate(zip(slices, tris, flat)):
+    for k, (sl, T, f, R) in enumerate(zip(slices, tris, flat, rest)):
         P = pos[sl]
+        st = edge_stretch(P, R, T)
         out[ITEMS[k]] = {"coverage_of_flat": round(covered_area(P[:, :2], T) / f, 3),
-                         "mean_height_m": round(float(P[:, 2].mean()), 4)}
+                         "mean_height_m": round(float(P[:, 2].mean()), 4),
+                         "stretch_p95": round(float(np.percentile(st, 95)), 3), "stretch_max": round(float(st.max()), 3)}
     return out
 
 
@@ -71,10 +79,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--frictions", type=float, nargs="+", default=[0.5, 0.8])
+    ap.add_argument("--frictions", type=float, nargs="+", default=[0.8])
+    ap.add_argument("--contact-ke", type=float, nargs="+", default=[1e3, 1e4], help="floor contact stiffness values to try")
     ap.add_argument("--time-scale", type=float, default=1.0, help="<1 shortens the drop schedule (quick tests)")
     ap.add_argument("--device", default="cuda" if wp.is_cuda_available() else "cpu")
-    ap.add_argument("--video-variant", default="default")
+    ap.add_argument("--video-variant", default="stretch3e4-bend1e-2")
     ap.add_argument("--variants", nargs="*", help="material names to run (default: all)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -97,7 +106,7 @@ def main() -> None:
     t0 = time.time()
     mj = SimWorld(spec)
     load_or_build_pile(mj, args.seed, args.out / "_pile_cache", log=lambda *_: None)
-    summary["mujoco"] = {"wall_seconds": round(time.time() - t0, 1), **measure(mj.vertex_positions(), local_slices, tris, flat)}
+    summary["mujoco"] = {"wall_seconds": round(time.time() - t0, 1), **measure(mj.vertex_positions(), local_slices, tris, flat, rest)}
     top, side = renderer.render(mj.vertex_positions())
     cv2.imwrite(str(args.out / "pile_mujoco.png"), np.hstack([cv2.resize(top, (480, 480)), side])[:, :, ::-1])
     tiles.append(label(cv2.resize(top, (420, 420)), "MuJoCo (no cloth-cloth)"))
@@ -105,13 +114,15 @@ def main() -> None:
     # --- Newton piles
     variants = [v for v in npile.VARIANTS if not args.variants or v.name in args.variants]
     video, summary["newton"] = [], {}
-    for mu in args.frictions:
+    setups = [(mu, ke) for mu in args.frictions for ke in args.contact_ke]
+    for mu, ke in setups:
+        tag = f"mu{mu}_ke{ke:g}"
         t0 = time.time()
-        pile = npile.build(rest, tris, spec.dropper_vertices, variants, args.device, friction=mu)
+        pile = npile.build(rest, tris, spec.dropper_vertices, variants, args.device, friction=mu, contact_ke=ke)
         runner = npile.Runner(pile)
         setup = time.time() - t0
         vid_i = next((i for i, v in enumerate(variants) if v.name == args.video_variant), 0)
-        record = mu == args.frictions[-1]
+        record = (mu, ke) == setups[-1]
         frames = []
 
         def on_frame(r, n=[0]):
@@ -126,19 +137,19 @@ def main() -> None:
         pos = runner.positions()
         for vi, v in enumerate(variants):
             P = pos[pile.ranges[vi][0][0]:pile.ranges[vi][-1][1]] - pile.offsets[vi]
-            key = f"{v.name}_mu{mu}"
-            summary["newton"][key] = measure(P, local_slices, tris, flat)
+            key = f"{v.name}_{tag}"
+            summary["newton"][key] = measure(P, local_slices, tris, flat, rest)
             top, side = renderer.render(P)
             cv2.imwrite(str(args.out / f"pile_{key}.png"), np.hstack([cv2.resize(top, (480, 480)), side])[:, :, ::-1])
-            tiles.append(label(cv2.resize(top, (420, 420)), f"{v.name}, friction {mu}"))
-        summary["newton"][f"_timing_mu{mu}"] = {
+            tiles.append(label(cv2.resize(top, (420, 420)), f"{v.name} {tag}"))
+        summary["newton"][f"_timing_{tag}"] = {
             "piles": len(variants), "particles": int(pile.model.particle_count), "setup_seconds": round(setup, 1),
             "sim_seconds": round(runner.t, 1), "wall_seconds": round(sim_wall, 1),
             "wall_per_sim_second_per_pile": round(sim_wall / max(runner.t, 1e-6) / len(variants), 3),
         }
         if record:
             video = frames
-        print(json.dumps(summary["newton"][f"_timing_mu{mu}"]), flush=True)
+        print(json.dumps(summary["newton"][f"_timing_{tag}"]), flush=True)
 
     # --- comparison sheet and video
     cols = 4

@@ -32,13 +32,15 @@ class Material:
     edge_kd: float = 0.0
 
 
+# Round 1 (2026-11-29) showed stretch stiffness 1e3 is far too soft: a held
+# vertex pulls out a long spike. Round 2 sweeps the realistic range.
 VARIANTS = [
-    Material("soft", edge_ke=1e-3),
-    Material("default"),
-    Material("stiff-bend", edge_ke=1e-1),
-    Material("stiff-stretch", tri_ke=1e4, tri_ka=1e4),
-    Material("stiff-both", tri_ke=1e4, tri_ka=1e4, edge_ke=1e-1),
-    Material("damped", tri_kd=1e2),
+    Material("stretch1e4-bend1e-2", tri_ke=1e4, tri_ka=1e4, edge_ke=1e-2),
+    Material("stretch1e4-bend1e-1", tri_ke=1e4, tri_ka=1e4, edge_ke=1e-1),
+    Material("stretch3e4-bend1e-2", tri_ke=3e4, tri_ka=3e4, edge_ke=1e-2),
+    Material("stretch3e4-bend1e-1", tri_ke=3e4, tri_ka=3e4, edge_ke=1e-1),
+    Material("stretch1e5-bend1e-2", tri_ke=1e5, tri_ka=1e5, edge_ke=1e-2),
+    Material("stretch1e5-bend1e-1", tri_ke=1e5, tri_ka=1e5, edge_ke=1e-1),
 ]
 
 
@@ -52,7 +54,8 @@ class NewtonPile:
 
 
 def build(rest: list[np.ndarray], tris: list[np.ndarray], held_local: dict[int, int], variants: list[Material],
-          device: str, friction: float, spacing: float = 5.0, radius: float = 0.004) -> NewtonPile:
+          device: str, friction: float, spacing: float = 5.0, radius: float = 0.004,
+          contact_ke: float = 1.0e3) -> NewtonPile:
     builder = newton.ModelBuilder()
     builder.add_ground_plane()
     cols = max(1, math.ceil(math.sqrt(len(variants))))
@@ -73,7 +76,7 @@ def build(rest: list[np.ndarray], tris: list[np.ndarray], held_local: dict[int, 
         ranges.append(rr)
     builder.color(include_bending=True)
     model = builder.finalize(device=device)
-    model.soft_contact_ke = 1.0e3
+    model.soft_contact_ke = contact_ke
     model.soft_contact_kd = 1.0e1
     model.soft_contact_mu = friction
     pile = NewtonPile(model, offsets, ranges, held_local)
