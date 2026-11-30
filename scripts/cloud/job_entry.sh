@@ -37,11 +37,13 @@ if [ "${USE_MPS:-1}" != 0 ] && command -v nvidia-cuda-mps-control > /dev/null; t
     nvidia-cuda-mps-control -d && MPS=1 && note "MPS on"
 fi
 # "--workers auto": sims at once. With MPS ~3 per core (they mostly wait on the
-# GPU); also <= RAM/3 GB and <= GPU memory/1.1 GB (one sim used ~0.9 GB).
+# GPU); also <= RAM/3 GB, <= GPU memory - 2 GB (a sim grows to ~1.2 GB) and <= 16:
+# 13-16 sims ran well; 20 on an RTX 4090 (GPU memory full) were ~4x slower per machine.
 VRAM_GB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2> /dev/null | head -1 | awk '{print int($1 / 1024)}')
 if [ "$MPS" = 1 ]; then AUTO_WORKERS=$(( 3 * CORES )); else AUTO_WORKERS=$(( CORES > 2 ? CORES - 1 : 1 )); fi
 [ $(( MEM_GB / 3 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( MEM_GB / 3 ))
-[ -n "$VRAM_GB" ] && [ $(( VRAM_GB * 10 / 11 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( VRAM_GB * 10 / 11 ))
+[ -n "$VRAM_GB" ] && [ $(( VRAM_GB - 2 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( VRAM_GB - 2 ))
+[ "$AUTO_WORKERS" -gt 16 ] && AUTO_WORKERS=16
 [ "$AUTO_WORKERS" -lt 1 ] && AUTO_WORKERS=1
 JOB_ARGS="${JOB_ARGS//--workers auto/--workers $AUTO_WORKERS}"
 # Every minute: CPU busy %, load, GPU busy %, GPU memory - to see what limits a job.

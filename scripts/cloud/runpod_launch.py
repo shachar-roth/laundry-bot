@@ -295,8 +295,9 @@ def main() -> int:
     r.add_argument("--gpus", default="debug", help=f"one of {list(GPU_LISTS)} or a comma-separated list of RunPod GPU names")
     r.add_argument("--args", default="", help="arguments passed to the job script")
     r.add_argument("--max-minutes", type=int, default=30)
-    r.add_argument("--max-hourly", type=float, default=1.0,  # also refuses dearer machines
-                   help="$/hour assumed for the balance check (our GPU lists top out near $0.9); with N launches at once, check N x this yourself")
+    r.add_argument("--max-hourly", type=float, default=0.5,
+                   help="refuse machines dearer than this $/hour (cheap GPUs with MPS do as much per $), also used for the balance check;"
+                        " with N launches at once, check N x this yourself")
     r.add_argument("--min-vcpus", type=int, default=0, help="only machines with at least this many CPU cores (our sims are CPU-bound)")
     r.add_argument("--ignore-balance", action="store_true", help="start even if the balance can't cover --max-minutes")
     r.add_argument("--pip", default="", help='extra packages to install on the machine first, e.g. "newton==1.9.0" (try before rebuilding the image)')
