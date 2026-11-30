@@ -23,7 +23,8 @@ import numpy as np
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
 from .kinematics import Unreachable, arm_ik
 from .perception import ClothDetector, ClothObservation
-from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features
+from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features, probe_features
+from .spreading import PROBE_MODEL_PATH
 from .edge_net import EdgeNet, edge_patch
 from .edge_net import scalars as edge_scalars
 
@@ -49,6 +50,10 @@ class Unpiler(Director):
     EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
     EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
     EDGE_STRAIGHTEN = 0.25  # max pull along the edge to straighten it
+    # edge-probe: grab an edge, lift it, pull it straight and look before
+    # committing; if it looks poor, put it down and test the next one
+    PROBE_MAX: int | None = None  # edges to test per spread (None: what the probe model's training chose, else 3)
+    PROBE_COMMIT: float | None = None  # commit at once if predicted this much better than an average edge
 
     def __init__(self, K, floor_markers, robots, geometry, items: dict[str, tuple[int, int]], spots, log=print):
         super().__init__(K, floor_markers, robots, geometry, log)
@@ -63,6 +68,7 @@ class Unpiler(Director):
         self.height_maps: list = []  # (name, HeightMap) from wrist surveys
         self.scorer: EdgeScorer | None = None
         self.edge_net: EdgeNet | None = None
+        self.probe_scorer: EdgeScorer | None = None
         self.rng = np.random.default_rng(0)
         self.FORCE_PICK: int | None = None  # data collection: always take the k-th candidate
         self.on_decision = None  # data collection: called with (name, view, home, candidates, height map)
@@ -270,6 +276,7 @@ class Unpiler(Director):
         self.stop(anchor)
         moved = np.linalg.norm(self.pose(puller).xy - start)
         self.log(f"{name}: {puller.driver.name} pulled {moved:.2f} m until {'taut' if taut else 'out of room'}")
+        return float(moved), bool(taut)
 
     # ------------------------------------------------------- edge strategy
     def edge_candidates(self, v: ClothObservation, home: np.ndarray | None = None) -> list[dict]:
@@ -393,17 +400,32 @@ class Unpiler(Director):
                 pass
         return z - 0.01
 
-    def choose_edge(self, name: str, v: ClothObservation, home: np.ndarray) -> Task:
+    @staticmethod
+    def _same_edge(a, b, tol: float = 0.08) -> bool:
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        return max(np.linalg.norm(a - b, axis=1)) < tol or max(np.linalg.norm(a - b[::-1], axis=1)) < tol
+
+    def choose_edge(self, name: str, v: ClothObservation, home: np.ndarray, exclude=(), prefer=None) -> Task:
         """(candidate, log entry) by SPREAD_STRATEGY: 'edge' = hand-written score;
         'edge-learned' = wrist survey + learned scorer; 'edge-explore' = wrist
-        survey + a random candidate half the time (to collect training data)."""
-        cands = self.edge_candidates(v, home)
+        survey + a random candidate half the time (to collect training data);
+        'edge-probe' = order as edge-learned, then test by lifting (edge_spread_once).
+        exclude: grab pairs already tested; prefer: take the candidate nearest these grabs."""
+        cands = [c for c in self.edge_candidates(v, home) if not any(self._same_edge(c["grabs"], g) for g in exclude)]
+        if prefer is not None and cands:
+            want = np.asarray(prefer, float)
+
+            def near(c):
+                g = np.asarray(c["grabs"], float)
+                return min(np.linalg.norm(g - want, axis=1).sum(), np.linalg.norm(g - want[::-1], axis=1).sum())
+            cands.sort(key=near)
+            cands = cands[:1]
         entry = {"strategy": self.SPREAD_STRATEGY, "candidates": len(cands)}
         self.spread_log.append(entry)
         if not cands:
             return None, entry
         hm = None
-        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore", "edge-net") or self.FORCE_PICK is not None:
+        if self.SPREAD_STRATEGY in ("edge-learned", "edge-explore", "edge-net", "edge-probe") or self.FORCE_PICK is not None:
             hm = yield from self.survey(name, v)
         for c in cands:
             c["features"] = edge_features(c["grabs"][0], c["grabs"][1], c["n"], v.inner_points, v.outline, v.area,
@@ -414,7 +436,9 @@ class Unpiler(Director):
         if self.on_decision:
             self.on_decision(name, v, home, cands, hm)
         pick = 0
-        if self.FORCE_PICK is not None:
+        if prefer is not None:
+            pass
+        elif self.FORCE_PICK is not None:
             pick = min(self.FORCE_PICK, len(cands) - 1)
         elif self.SPREAD_STRATEGY == "edge-net":
             self.edge_net = self.edge_net or EdgeNet.load()
@@ -425,7 +449,7 @@ class Unpiler(Director):
                                                edge_scalars(c["features"])) for c in cands]
                 pick = int(np.argmax(preds))
                 entry["predicted"] = round(preds[pick], 4)
-        elif self.SPREAD_STRATEGY == "edge-learned":
+        elif self.SPREAD_STRATEGY in ("edge-learned", "edge-probe"):
             self.scorer = self.scorer or EdgeScorer.load()
             if self.scorer is not None:
                 preds = [self.scorer.predict(c["features"]) for c in cands]
@@ -436,14 +460,9 @@ class Unpiler(Director):
         entry.update(pick=pick, features=cands[pick]["features"], surveyed=hm is not None)
         return cands[pick], entry
 
-    def edge_spread_once(self, name: str) -> Task:
-        v = self.focus(name)
-        home = self.spots[self.spot_of[name]] if name in self.spot_of else self.work_centre
-        cand, entry = yield from self.choose_edge(name, v, home)
-        if cand is None:
-            self.log(f"{name}: no edge to spread by")
-            return False
-        grabs, stages, n = cand["grabs"], cand["stages"], cand["n"]
+    def grasp_edge(self, name: str, cand: dict) -> Task:
+        """Grab both ends of the edge, lift it, pull it straight. (robots, pulled, taut) or None."""
+        grabs, stages = cand["grabs"], cand["stages"]
         robots = self.robots[:2]
         if sum(np.linalg.norm(self.pose(r).xy - s.xy) for r, s in zip(robots[::-1], stages)) < sum(
             np.linalg.norm(self.pose(r).xy - s.xy) for r, s in zip(robots, stages)
@@ -457,13 +476,35 @@ class Unpiler(Director):
         if not all(ok):
             self.log(f"{name}: edge grasp failed {ok}")
             yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
-            return False
+            self.fold_line, self.keypoints = None, {}
+            return None
         yield from parallel(*(self.move_arm(r, r.tip[0], self.EDGE_LIFT, speed=0.2) for r in robots))
         # straighten the edge: one robot pulls along it, away from the other
         u = self.pose(robots[1]).xy - self.pose(robots[0]).xy
         u /= max(np.linalg.norm(u), 1e-6)
-        yield from self.pull_taut(name, robots[1], robots[0], u, self.EDGE_STRAIGHTEN)
-        # unroll: both back away from the bulk together, drawing the fabric out flat
+        pulled, taut = yield from self.pull_taut(name, robots[1], robots[0], u, self.EDGE_STRAIGHTEN)
+        return robots, pulled, taut
+
+    def probe_edge(self, name: str, before: ClothObservation, cand: dict, robots, pulled: float, taut: bool) -> Task:
+        """Look at the garment while the edge is held up: the fabric's pull on
+        each gripper and the ceiling camera's view (see probe_features)."""
+        yield from self.wait(0.5)  # let it settle
+        forces = []
+        for _ in range(5):
+            forces.append(np.stack([np.asarray(r.driver.gripper_force(), float) for r in robots]))
+            yield
+        views = yield from self.observe_items()
+        tips = [self.pose(r).xy + self.pose(r).heading * r.tip[0] for r in robots]
+        return probe_features(before, views.get(name), cand["grabs"], cand["n"], tips, np.mean(forces, axis=0), pulled, taut)
+
+    def lay_down_edge(self, robots) -> Task:
+        """Put a tested edge back down gently and step away."""
+        yield from parallel(*(self.move_arm(r, r.tip[0], self.PLACE_Z, speed=0.1) for r in robots))
+        yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+        self.fold_line, self.keypoints = None, {}
+
+    def drag_edge(self, robots, n: np.ndarray) -> Task:
+        """Unroll: both back away from the bulk together, drawing the fabric out flat."""
         for r in robots:
             r.status = "unrolling"
         p0 = [self.pose(r).xy.copy() for r in robots]
@@ -484,6 +525,62 @@ class Unpiler(Director):
             self.stop(r)
         yield from parallel(*(self.release_and_back_off(r, back=0.08) for r in robots))
         self.fold_line, self.keypoints = None, {}
+
+    def edge_spread_once(self, name: str) -> Task:
+        """One spread by an edge. With edge-probe and a probe model, up to
+        PROBE_MAX edges are tested first (grab, lift, pull straight, look):
+        the first that looks good enough is used; otherwise the best tested one
+        is grabbed again and used."""
+        v = self.focus(name)
+        home = self.spots[self.spot_of[name]] if name in self.spot_of else self.work_centre
+        probing = self.SPREAD_STRATEGY == "edge-probe"
+        if probing:
+            self.probe_scorer = self.probe_scorer or EdgeScorer.load(PROBE_MODEL_PATH)
+            probing = self.probe_scorer is not None
+        chosen = self.probe_scorer.info.get("chosen", {}) if probing else {}
+        K = self.PROBE_MAX if self.PROBE_MAX is not None else int(chosen.get("K", 3))
+        commit = self.PROBE_COMMIT if self.PROBE_COMMIT is not None else float(chosen.get("commit", 0.0))
+        tried, best = [], None  # best: (predicted, grabs)
+        for k in range(K if probing else 1):
+            cand, entry = yield from self.choose_edge(name, v, home, exclude=tried)
+            if cand is None:
+                break
+            got = yield from self.grasp_edge(name, cand)
+            if got is None:
+                return False
+            robots, pulled, taut = got
+            entry["probe"] = yield from self.probe_edge(name, v, cand, robots, pulled, taut)
+            if not probing:
+                yield from self.drag_edge(robots, cand["n"])
+                return True
+            pred = self.probe_scorer.predict({**cand["features"], **entry["probe"]})
+            entry.update(probe_predicted=round(pred, 4), probe_rank=k)
+            self.log(f"{name}: tested edge {k + 1}: predicted {pred:+.3f}")
+            if pred >= commit or (k == K - 1 and (best is None or pred >= best[0])):
+                yield from self.drag_edge(robots, cand["n"])
+                return True
+            if best is None or pred > best[0]:
+                best = (pred, cand["grabs"])
+            entry["rejected"] = True
+            tried.append(cand["grabs"])
+            yield from self.lay_down_edge(robots)
+            yield from self.observe_items()
+            if name not in self.views:
+                return False
+            v = self.focus(name)
+        if best is None:
+            if not tried:
+                self.log(f"{name}: no edge to spread by")
+            return False
+        # none was good enough: go back to the best one tested
+        cand, entry = yield from self.choose_edge(name, v, home, prefer=best[1])
+        if cand is None:
+            return False
+        entry["probe_return"] = True
+        got = yield from self.grasp_edge(name, cand)
+        if got is None:
+            return False
+        yield from self.drag_edge(got[0], cand["n"])
         return True
 
     def flatten(self, name: str) -> Task:

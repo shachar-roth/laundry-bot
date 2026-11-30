@@ -31,7 +31,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net"])
+    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe"])
+    ap.add_argument("--probe-model", type=Path, default=None, help="edge-probe: probe scorer file (default: the one in the package)")
+    ap.add_argument("--probe-max", type=int, default=None, help="edge-probe: edges to test per spread")
+    ap.add_argument("--probe-commit", type=float, default=None, help="edge-probe: commit threshold")
     ap.add_argument("--model", type=Path, default=None, help="edge-learned: scorer file (default: the one in the package)")
     ap.add_argument("--spreads", type=int, default=6)
     ap.add_argument("--max-time", type=float, default=400.0)
@@ -76,6 +79,14 @@ def main() -> None:
     d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
     d.rng = np.random.default_rng(1000 + args.seed * 7 + len(args.item))
     d.FORCE_PICK = args.force_pick
+    if args.probe_model is not None:
+        from ..spreading import EdgeScorer
+
+        d.probe_scorer = EdgeScorer.load(args.probe_model)
+    if args.probe_max is not None:
+        d.PROBE_MAX = args.probe_max
+    if args.probe_commit is not None:
+        d.PROBE_COMMIT = args.probe_commit
     if args.model is not None:
         from ..spreading import EdgeScorer
 

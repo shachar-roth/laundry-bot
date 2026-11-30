@@ -260,3 +260,24 @@ def test_edge_patch_and_conv():
     xp = np.pad(x, ((0, 0), (1, 1), (1, 1)))
     ref = np.array([[[np.sum(xp[:, i:i + 3, j:j + 3] * w[o]) + b[o] for j in range(6)] for i in range(5)] for o in range(3)])
     assert np.allclose(_conv(x, w, b), ref)
+
+
+def test_probe_features():
+    from types import SimpleNamespace
+
+    from laundrybot.spreading import probe_features
+
+    def view(x0, x1):
+        o = np.array([[x0, 0.0], [x1, 0.0], [x1, 0.4], [x0, 0.4]])
+        g = np.mgrid[x0 + 0.02:x1 - 0.02:0.02, 0.02:0.38:0.02].reshape(2, -1).T
+        return SimpleNamespace(outline=o, piece_outlines=None, inner_points=g, area=(x1 - x0) * 0.4, pieces=1)
+
+    before = view(0.0, 0.6)  # edge along y at x=0, fabric toward +x
+    grabs, n = [[0.0, 0.0], [0.0, 0.4]], [1.0, 0.0]
+    forces = [[0.1, 0.0, -0.5], [0.1, 0.0, -0.3]]
+    same = probe_features(before, view(0.0, 0.6), grabs, n, [[0.0, -0.05], [0.0, 0.45]], forces, 0.05, True)
+    moved = probe_features(before, view(0.1, 0.5), grabs, n, [[0.0, -0.05], [0.0, 0.45]], forces, 0.05, True)
+    assert abs(same["p_moved"]) < 0.02 and abs(same["p_area_ratio"] - 1) < 1e-6
+    assert moved["p_moved"] > 0.25 and moved["p_area_ratio"] < 0.7 and moved["p_depth_change"] < -0.05
+    assert abs(same["p_load"] - 0.8) < 1e-9 and abs(same["p_drag"] - 0.2) < 1e-9 and abs(same["p_span"] - 1.25) < 1e-9
+    assert probe_features(before, None, grabs, n, [[0, 0], [0, 0.4]], forces, 0.0, False)["p_seen"] == 0.0

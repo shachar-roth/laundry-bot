@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 MODEL_PATH = Path(__file__).parent / "models" / "edge_scorer.json"
+PROBE_MODEL_PATH = Path(__file__).parent / "models" / "probe_scorer.json"  # edge + what lifting it showed
 
 
 class HeightMap:
@@ -173,3 +174,65 @@ def fit_ridge(X: np.ndarray, y: np.ndarray, lam: float) -> tuple[np.ndarray, np.
 def corner_angle(a, b, c) -> float:
     ea, ec = np.asarray(a) - b, np.asarray(c) - b
     return math.degrees(math.acos(np.clip(ea @ ec / (np.linalg.norm(ea) * np.linalg.norm(ec) + 1e-9), -1, 1)))
+
+
+# ------------------------------------------------------------------ probing an edge
+def _raster(pieces: list[np.ndarray], lo: np.ndarray, res: float, shape: tuple[int, int]) -> np.ndarray:
+    """Fabric mask on a world grid (rows = x, cols = y) from outline polygons."""
+    m = np.zeros(shape, np.uint8)
+    for poly in pieces:
+        if len(poly) >= 3:
+            q = np.round((np.asarray(poly) - lo) / res * 8).astype(np.int32)[:, ::-1]  # (col=y, row=x), 1/8 px
+            cv2.fillPoly(m, [q], 1, shift=3)
+    return m.astype(bool)
+
+
+def probe_features(before, during, grabs, n, tips, forces, pulled: float, taut: bool) -> dict[str, float]:
+    """What the robots learn by lifting an edge ~10 cm and pulling it straight,
+    before committing to drawing the garment out by it.
+
+    before/during: the ceiling camera's view of the garment (ClothObservation,
+    `during` may be None if the lifted fabric hid it); grabs: the two grab
+    points; n: from the edge into the fabric; tips: the two fingertips (world
+    xy) now; forces: the cloth's pull on each fingertip (N, world)."""
+    pi, pj = (np.asarray(g, float) for g in grabs)
+    n = np.asarray(n, float)
+    d0 = float(np.linalg.norm(pj - pi))
+    F = np.asarray(forces, float).reshape(2, 3)
+    f = {
+        "p_pulled": float(pulled),
+        "p_taut": float(taut),
+        "p_span": float(np.linalg.norm(np.asarray(tips[1]) - np.asarray(tips[0]))) / max(d0, 1e-3),
+        "p_load": float(max(0.0, -F[:, 2].sum())),  # weight of the fabric hanging from the edge
+        "p_drag": float(F[:, :2].sum(axis=0) @ n),  # how hard the fabric behind pulls back toward the bulk
+        "p_tension": float(np.linalg.norm(F[0, :2] - F[1, :2]) / 2),  # pull along the edge, between the robots
+    }
+    if during is None:
+        f.update(p_seen=0.0)
+        return f
+    p0 = before.piece_outlines or [before.outline]
+    p1 = during.piece_outlines or [during.outline]
+    allp = np.concatenate(p0 + p1)
+    res = 0.01
+    lo = allp.min(axis=0) - 0.05
+    shape = tuple(np.ceil((allp.max(axis=0) + 0.05 - lo) / res).astype(int) + 1)
+    m0, m1 = _raster(p0, lo, res, shape), _raster(p1, lo, res, shape)
+    union = max(int((m0 | m1).sum()), 1)
+    mid = (pi + pj) / 2
+
+    def behind(v):
+        pts = v.inner_points if v.inner_points is not None and len(v.inner_points) else v.outline
+        s = (pts - mid) @ n
+        return float(np.percentile(s, 95)), float(np.mean(s > -0.02))
+
+    db0, bs0 = behind(before)
+    db1, bs1 = behind(during)
+    f.update({
+        "p_seen": 1.0,
+        "p_area_ratio": during.area / max(before.area, 1e-6),
+        "p_moved": 1.0 - float((m0 & m1).sum()) / union,  # share of the garment that shifted when lifted
+        "p_pieces": float(during.pieces),
+        "p_depth_change": db1 - db0,
+        "p_bulk_change": bs1 - bs0,
+    })
+    return f

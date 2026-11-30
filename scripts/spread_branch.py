@@ -93,7 +93,7 @@ def main() -> int:
         return {"state": state.stem, "item": item, "seed": seed, "rank": rank, "rep": rep, "pick": s["pick"],
                 "candidates": s["candidates"], "before": s["before"], "after": s["after"], "gain": s["gain"],
                 "error": r.get("error"),
-                "features": s["features"]}
+                "features": s["features"], "probe": s.get("probe")}
 
     with ThreadPoolExecutor(args.workers) as pool:
         list(pool.map(prepare, cases))
