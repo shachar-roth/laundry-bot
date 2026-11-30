@@ -9,7 +9,6 @@ OUT=/workspace/out
 mkdir -p "$OUT"
 note() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT/log.txt"; }
 
-note "job $JOB (${JOB_ARGS:-no args}), limit ${MAX_MINUTES} min"
 if [ -n "${EXTRA_PIP:-}" ]; then  # try package changes without rebuilding the image
     note "installing extra packages: $EXTRA_PIP"
     # shellcheck disable=SC2086
@@ -18,6 +17,26 @@ if [ -n "${EXTRA_PIP:-}" ]; then  # try package changes without rebuilding the i
 fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1 || true
 note "gpu: $(cat "$OUT/gpu.txt")"
+# What the machine really has (a container may see fewer cores than the host).
+CORES=$(nproc)
+MEM_GB=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
+LIMIT_GB=$(awk '{ if ($1 != "max" && $1 < 2^50) print int($1 / 2^30) }' /sys/fs/cgroup/memory.max 2> /dev/null)
+[ -n "$LIMIT_GB" ] && [ "$LIMIT_GB" -lt "$MEM_GB" ] && MEM_GB=$LIMIT_GB
+note "cpu: $CORES cores ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)), ${MEM_GB} GB RAM"
+# "--workers auto": one sim per core, keeping a core and ~3 GB RAM per sim spare.
+AUTO_WORKERS=$(( CORES > 2 ? CORES - 1 : 1 )); [ $(( MEM_GB / 3 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( MEM_GB / 3 ))
+[ "$AUTO_WORKERS" -lt 1 ] && AUTO_WORKERS=1
+JOB_ARGS="${JOB_ARGS//--workers auto/--workers $AUTO_WORKERS}"
+# Every minute: CPU busy %, load, GPU busy %, GPU memory - to see what limits a job.
+( prev=$(awk '/^cpu / {print $2+$3+$4+$6+$7+$8, $5}' /proc/stat)
+  while sleep 60; do
+      cur=$(awk '/^cpu / {print $2+$3+$4+$6+$7+$8, $5}' /proc/stat)
+      cpu=$(echo "$prev $cur" | awk '{b=$3-$1; i=$4-$2; printf "%.0f", (b+i) ? 100*b/(b+i) : 0}')
+      gpu=$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits 2> /dev/null | tr -d ' ')
+      echo "$(date -u +%H:%M:%S) cpu=${cpu}% load=$(cut -d' ' -f1 /proc/loadavg) gpu,mem_mb=${gpu}" >> "$OUT/util.txt"
+      prev=$cur
+  done ) &
+util_pid=$!
 # Shared Warp kernel cache: compiled GPU code for this GPU generation, kept in
 # the Hugging Face dataset. Download what earlier machines compiled; upload
 # anything new at the end. Keyed by Warp + Newton version and GPU generation.
@@ -56,11 +75,12 @@ PY
 ( while sleep "$(( ${PARTIAL_MINUTES:-15} * 60 ))"; do upload_partial; done ) &
 partial_pid=$!
 
+note "job $JOB (${JOB_ARGS:-no args}), limit ${MAX_MINUTES} min"
 start=$(date +%s)
 # shellcheck disable=SC2086
 timeout "${MAX_MINUTES}m" bash "scripts/cloud/jobs/${JOB}.sh" "$OUT" ${JOB_ARGS:-} >> "$OUT/log.txt" 2>&1
 code=$?
-kill "$partial_pid" 2> /dev/null; wait "$partial_pid" 2> /dev/null
+kill "$partial_pid" "$util_pid" 2> /dev/null; wait "$partial_pid" "$util_pid" 2> /dev/null
 [ "$code" = 124 ] && note "job hit the ${MAX_MINUTES} min limit"
 note "job finished with exit code $code after $(( $(date +%s) - start )) s"
 python3 - "$code" "$(( $(date +%s) - start ))" <<'PY'

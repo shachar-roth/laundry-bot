@@ -49,6 +49,10 @@ GPU_LISTS = {
     "debug": ["NVIDIA RTX A4000", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX A4500", "NVIDIA RTX 2000 Ada Generation",
               "NVIDIA RTX A5000", "NVIDIA GeForce RTX 4090", "NVIDIA L40S", "NVIDIA GeForce RTX 5090"],
     "batch": ["NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 4090", "NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation"],
+    # Our sims are CPU-bound (a faster GPU didn't speed them up), and the account
+    # caps GPUs, not cores: use with --min-vcpus to get many cores per GPU.
+    "cores": ["NVIDIA GeForce RTX 4090", "NVIDIA RTX PRO 4500 Blackwell", "NVIDIA L4", "NVIDIA L40S",
+              "NVIDIA RTX 6000 Ada Generation", "NVIDIA RTX PRO 4500 Blackwell Server Edition"],
 }
 
 
@@ -203,13 +207,14 @@ def run(args) -> int:
     if args.registry_auth:
         body["registry"] = args.registry_auth
 
+    vcpu = {"minVcpuCountPerGpu": args.min_vcpus} if args.min_vcpus else {}
     # API v2 takes one GPU type per machine, so we walk our preference list ourselves.
     pod = None
     clouds = ["SECURE", "COMMUNITY"] if args.cloud == "any" else [args.cloud.upper()]
     for gpu_id in gpus:
         for cloud in clouds:
             try:
-                pod = api("POST", "/pods", {**body, "cloud": cloud, "gpu": {"id": gpu_id, "count": 1, "minCudaVersion": "12.8"}})
+                pod = api("POST", "/pods", {**body, "cloud": cloud, "gpu": {"id": gpu_id, "count": 1, "minCudaVersion": "12.8", **vcpu}})
                 break
             except RuntimeError as e:
                 log(f"{gpu_id} ({cloud.lower()}): not available - {str(e)[:160]}")
@@ -219,8 +224,10 @@ def run(args) -> int:
         log("no machine available with those GPUs right now - try another --gpus list, or later")
         return 2
     pod_id = pod["id"]
-    gpu = (pod.get("gpu") or {}).get("id") or "?"
-    log(f"machine {pod_id} starting: {gpu} ({pod.get('cloud', '?').lower()} cloud), ${pod.get('cost', '?')}/hour, run {run_id} @ {sha[:8]}")
+    g = pod.get("gpu") or {}
+    gpu = g.get("id") or "?"
+    log(f"machine {pod_id} starting: {gpu} ({pod.get('cloud', '?').lower()} cloud), {g.get('vcpuCount', '?')} vCPUs, "
+        f"{g.get('memory', '?')} GB RAM, ${pod.get('cost', '?')}/hour, run {run_id} @ {sha[:8]}")
 
     t0 = time.time()
     deadline = t0 + 60 * (args.max_minutes + 15)  # + time to download the image and start
@@ -279,6 +286,7 @@ def main() -> int:
     r.add_argument("--max-minutes", type=int, default=30)
     r.add_argument("--max-hourly", type=float, default=1.0,
                    help="$/hour assumed for the balance check (our GPU lists top out near $0.9); with N launches at once, check N x this yourself")
+    r.add_argument("--min-vcpus", type=int, default=0, help="only machines with at least this many CPU cores (our sims are CPU-bound)")
     r.add_argument("--ignore-balance", action="store_true", help="start even if the balance can't cover --max-minutes")
     r.add_argument("--pip", default="", help='extra packages to install on the machine first, e.g. "newton==1.9.0" (try before rebuilding the image)')
     r.add_argument("--cloud", default="any", choices=["any", "secure", "community"])
