@@ -11,6 +11,10 @@ Read this before changing the robot design or the plans.
    very complicated software, including AI/learned models, to get hard tasks
    done on inexpensive arms, grippers and cameras. Prefer a software solution
    over a more expensive part.
+3. **Taking time is fine.** It's for home use, so how long a load takes
+   barely matters. Trade speed for reliability and cheap hardware: move
+   slowly, look again, test a grasp before committing, undo and retry.
+   Don't optimise cycle time at the cost of success rate.
 
 ## Working notes
 

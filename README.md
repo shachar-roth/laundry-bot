@@ -15,6 +15,8 @@ over leg, hems to waist, in half again).
 1. **Single-arm robots only** - more capability comes from more single-arm
    robots cooperating, never from a two-armed robot.
 2. **Cheap hardware, hard problems solved in software** (including AI).
+3. **Taking time is fine** - it's for the home, so a slow load is OK: move
+   slowly, look again, test a grasp before committing, undo and retry.
 
 ## Run it
 
