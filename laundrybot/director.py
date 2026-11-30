@@ -24,7 +24,7 @@ import numpy as np
 
 from .geometry import RobotGeometry
 from .interfaces import RobotDriver
-from .kinematics import arm_ik_auto, max_height, max_reach
+from .kinematics import Unreachable, arm_ik_auto, max_height, max_reach
 from .perception import (
     CameraModel,
     ClothDetector,
@@ -746,15 +746,13 @@ class Director:
             inward = self.cloth.centre - corner
             corner = corner + inward / np.linalg.norm(inward) * inset
         rs.status = "aiming"
-        yield from self.face_point(rs, corner)
-        r = float(np.linalg.norm(corner - self.pose(rs).xy))
+        r = yield from self.aim_within_reach(rs, corner)
         detector = detector or self.cloth_detector
         if refine and getattr(rs.driver, "wrist_camera", None) is not None:
             rs.status = "looking (wrist camera)"
             yield from self.move_arm(rs, r, self.LOOK_Z)
             corner = yield from self.wrist_refine(rs, corner, detector, refine)
-            yield from self.face_point(rs, corner)
-            r = float(np.linalg.norm(corner - self.pose(rs).xy))
+            r = yield from self.aim_within_reach(rs, corner)
         rs.status = "reaching"
         if touch:
             # The camera can't see height: it located the target as if the cloth
@@ -778,8 +776,7 @@ class Director:
                 corner = seen
                 z = min(self.PILE_HOVER_Z, z + 0.06)
                 yield from self.move_arm(rs, rs.tip[0], z)
-                yield from self.face_point(rs, corner)
-                r = float(np.linalg.norm(corner - self.pose(rs).xy))
+                r = yield from self.aim_within_reach(rs, corner)
                 yield from self.move_arm(rs, r, z)
             self.last_touch_z = z
             yield from self.wait(0.2)
@@ -795,6 +792,32 @@ class Director:
         if not ok:
             self.log(f"{rs.driver.name}: grasp missed at {np.round(corner, 3)} (fingertip closed at height {getattr(self, 'last_touch_z', rs.tip[1]):.3f} m)")
         return ok
+
+    def can_reach(self, r: float) -> bool:
+        """Can the fingertip get to reach r both at grasp height and at every height it passes on the way down?"""
+        try:
+            for z in (self.GRASP_Z, self.LOOK_Z, self.HOVER_Z, self.HOLD_Z):
+                arm_ik_auto(self.g, r + 0.01, z)
+            return True
+        except Unreachable:
+            return False
+
+    def aim_within_reach(self, rs: RobotState, target: np.ndarray) -> Task:
+        """Face `target`; if it is beyond the arm's reach (e.g. the wrist camera
+        moved the corner), creep the base straight toward it first. Returns the reach."""
+        yield from self.face_point(rs, target)
+        for _ in range(3):
+            p = self.pose(rs).xy
+            d = float(np.linalg.norm(target - p))
+            if self.can_reach(d):
+                break
+            u = (target - p) / d
+            stand = target - u * self.REACH
+            self.log(f"{rs.driver.name}: target {d * 100:.0f} cm away, beyond reach - moving {(d - self.REACH) * 100:.0f} cm closer")
+            yield from self.drive_to(rs, Pose2D(float(stand[0]), float(stand[1]), math.atan2(u[1], u[0])), avoid_cloth=False,
+                                     timeout=15.0)
+            yield from self.face_point(rs, target)
+        return float(np.linalg.norm(target - self.pose(rs).xy))
 
     def release_and_back_off(self, rs: RobotState, back: float = 0.15) -> Task:
         rs.driver.set_gripper(False)
