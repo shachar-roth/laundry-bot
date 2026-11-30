@@ -19,6 +19,10 @@ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > 
 note "gpu: $(cat "$OUT/gpu.txt")"
 # What the machine really has (a container may see fewer cores than the host).
 CORES=$(nproc)
+# a container's CPU share is a quota (cpu.max: "quota period"); nproc shows the whole host
+QUOTA=$(awk '$1 != "max" { printf "%d", $1 / $2 }' /sys/fs/cgroup/cpu.max 2> /dev/null \
+        || awk -v p="$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us 2> /dev/null)" '$1 > 0 && p > 0 { printf "%d", $1 / p }' /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2> /dev/null)
+[ -n "$QUOTA" ] && [ "$QUOTA" -gt 0 ] && [ "$QUOTA" -lt "$CORES" ] && CORES=$QUOTA
 MEM_GB=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
 LIMIT_GB=$(awk '{ if ($1 != "max" && $1 < 2^50) print int($1 / 2^30) }' /sys/fs/cgroup/memory.max 2> /dev/null)
 [ -n "$LIMIT_GB" ] && [ "$LIMIT_GB" -lt "$MEM_GB" ] && MEM_GB=$LIMIT_GB

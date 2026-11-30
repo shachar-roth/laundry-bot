@@ -136,14 +136,25 @@ def main() -> None:
 
     t, wall0, error = task(), time.time(), None
     before = None
+    clock = time.perf_counter
+    spent = dict(physics=0.0, render=0.0, perceive=0.0, brain=0.0)  # wall seconds, to see what limits a run
     while world.time < args.max_time:
+        c0 = clock()
         world.step(CTRL_DT)
+        c1 = clock()
         frame = camera.capture()
+        c2 = clock()
         d.perceive(frame, world.time)
+        c3 = clock()
+        spent["physics"] += c1 - c0
+        spent["render"] += c2 - c1
+        spent["perceive"] += c3 - c2
         if before is None and d.cam.calibrated:
             before = frame
         try:
+            c4 = clock()
             next(t)
+            spent["brain"] += clock() - c4
         except StopIteration:
             break
         except FoldFailed as e:
@@ -163,6 +174,7 @@ def main() -> None:
         "coverage_trace": trace, "start": trace[0], "final": trace[-1], "best": max(trace),
         "gain": round(trace[-1] - trace[0], 3), "spread_attempts": len(trace) - 1,
         "sim_seconds": round(world.time, 1), "wall_seconds": round(time.time() - wall0, 1),
+        "wall_breakdown": {k: round(v, 1) for k, v in spent.items()},
         "wrist_corrections_cm": [round(100 * x, 1) for x in d.wrist_corrections],
         "samples": d.spread_log,
         "events": [f"{tt:6.1f}s {m}" for tt, m in d.events],
