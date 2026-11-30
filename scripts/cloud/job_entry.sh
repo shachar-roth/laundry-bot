@@ -27,8 +27,21 @@ MEM_GB=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
 LIMIT_GB=$(awk '{ if ($1 != "max" && $1 < 2^50) print int($1 / 2^30) }' /sys/fs/cgroup/memory.max 2> /dev/null)
 [ -n "$LIMIT_GB" ] && [ "$LIMIT_GB" -lt "$MEM_GB" ] && MEM_GB=$LIMIT_GB
 note "cpu: $CORES cores ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)), ${MEM_GB} GB RAM"
-# "--workers auto": one sim per core, keeping a core and ~3 GB RAM per sim spare.
-AUTO_WORKERS=$(( CORES > 2 ? CORES - 1 : 1 )); [ $(( MEM_GB / 3 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( MEM_GB / 3 ))
+# NVIDIA MPS lets many processes' small GPU kernels run at once; without it the
+# GPU time-slices between processes. Measured 2026-11-30 (RTX A4500, 5 cores):
+# 8 sims 0.79 -> 3.5 simulated s per wall s, 16 sims 0.75 -> 4.5. USE_MPS=0 turns it off.
+MPS=0
+if [ "${USE_MPS:-1}" != 0 ] && command -v nvidia-cuda-mps-control > /dev/null; then
+    export CUDA_MPS_PIPE_DIRECTORY=/tmp/mps-pipe CUDA_MPS_LOG_DIRECTORY=/tmp/mps-log
+    mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+    nvidia-cuda-mps-control -d && MPS=1 && note "MPS on"
+fi
+# "--workers auto": sims at once. With MPS ~3 per core (they mostly wait on the
+# GPU); also <= RAM/3 GB and <= GPU memory/1.1 GB (one sim used ~0.9 GB).
+VRAM_GB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2> /dev/null | head -1 | awk '{print int($1 / 1024)}')
+if [ "$MPS" = 1 ]; then AUTO_WORKERS=$(( 3 * CORES )); else AUTO_WORKERS=$(( CORES > 2 ? CORES - 1 : 1 )); fi
+[ $(( MEM_GB / 3 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( MEM_GB / 3 ))
+[ -n "$VRAM_GB" ] && [ $(( VRAM_GB * 10 / 11 )) -lt "$AUTO_WORKERS" ] && AUTO_WORKERS=$(( VRAM_GB * 10 / 11 ))
 [ "$AUTO_WORKERS" -lt 1 ] && AUTO_WORKERS=1
 JOB_ARGS="${JOB_ARGS//--workers auto/--workers $AUTO_WORKERS}"
 # Every minute: CPU busy %, load, GPU busy %, GPU memory - to see what limits a job.
@@ -85,6 +98,7 @@ start=$(date +%s)
 timeout "${MAX_MINUTES}m" bash "scripts/cloud/jobs/${JOB}.sh" "$OUT" ${JOB_ARGS:-} >> "$OUT/log.txt" 2>&1
 code=$?
 kill "$partial_pid" "$util_pid" 2> /dev/null; wait "$partial_pid" "$util_pid" 2> /dev/null
+[ "$MPS" = 1 ] && echo quit | nvidia-cuda-mps-control
 [ "$code" = 124 ] && note "job hit the ${MAX_MINUTES} min limit"
 note "job finished with exit code $code after $(( $(date +%s) - start )) s"
 python3 - "$code" "$(( $(date +%s) - start ))" <<'PY'

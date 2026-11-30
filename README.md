@@ -75,6 +75,12 @@ GPU rendering of the 1920x1440 camera: 5 ms per frame (CPU: ~120 ms).
 
 - **Secrets** live in RunPod's settings, never in the code: `github_token`
   (read this repository) and `laundry-bot-runs-token` (write the results dataset).
+- **Many sims per GPU need NVIDIA MPS** (on by default in every job). Each sim
+  is its own process with small GPU kernels, and without MPS the GPU runs one
+  process at a time: 8 sims on an RTX A4500 got 0.79 simulated s per wall s in
+  total, barely more than 1 sim alone (0.65); with MPS 3.5, and 4.5 for 16 sims
+  on 5 CPU cores (`parallel_bench` job). A faster GPU doesn't help (kernels too
+  small); pass `--workers auto` to size sims to the machine's cores, RAM and GPU memory.
 - **Prepaid balance.** When the RunPod balance hits zero, RunPod deletes every
   machine at once (this cost 8 machines' work on 2026-11-30). The launcher now
   refuses to start a machine the balance can't cover for its `--max-minutes`
