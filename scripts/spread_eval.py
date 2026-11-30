@@ -27,11 +27,15 @@ def main() -> int:
     ap.add_argument("--trial-args", default="", help='extra arguments for each trial, e.g. "--model edge_scorer.json"')
     ap.add_argument("--strategies", nargs="+", default=["diagonal", "edge"])
     ap.add_argument("--workers", type=int, default=4, help="trials running at once on the GPU")
+    ap.add_argument("--max-time", type=float, default=None, help="sim seconds per trial (testing edges takes longer)")
     args = ap.parse_args()
+    if args.max_time is not None:
+        args.trial_args += f" --max-time {args.max_time}"
     args.out.mkdir(parents=True, exist_ok=True)
     if args.seed_range:
         args.seeds = list(range(args.seed_range[0], args.seed_range[1] + 1))
-    trials = [(i, s, st) for i in args.items for s in args.seeds for st in args.strategies]
+    # garment by garment, every strategy on each, so a run cut short is still a fair comparison
+    trials = [(i, s, st) for s in args.seeds for i in args.items for st in args.strategies]
     t0 = time.time()
 
     def run(trial):
