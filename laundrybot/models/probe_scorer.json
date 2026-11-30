@@ -1,0 +1,824 @@
+{
+ "features": [
+  "edge_len",
+  "bulk_side",
+  "depth_behind",
+  "width_ratio",
+  "corner_angle",
+  "toward_home",
+  "hand_score",
+  "h_band",
+  "thick_band",
+  "thick_behind",
+  "h_corners",
+  "h_max_band",
+  "seen_band",
+  "edge_len^2",
+  "depth_behind^2",
+  "thick_band^2",
+  "h_band^2",
+  "bulk_side*is_towel",
+  "bulk_side*is_shirt",
+  "bulk_side*is_pants",
+  "depth_behind*is_towel",
+  "depth_behind*is_shirt",
+  "depth_behind*is_pants",
+  "thick_band*is_towel",
+  "thick_band*is_shirt",
+  "thick_band*is_pants",
+  "thick_behind*is_towel",
+  "thick_behind*is_shirt",
+  "thick_behind*is_pants",
+  "h_corners*is_towel",
+  "h_corners*is_shirt",
+  "h_corners*is_pants",
+  "toward_home*is_towel",
+  "toward_home*is_shirt",
+  "toward_home*is_pants",
+  "p_pulled",
+  "p_taut",
+  "p_span",
+  "p_load",
+  "p_drag",
+  "p_tension",
+  "p_seen",
+  "p_area_ratio",
+  "p_moved",
+  "p_pieces",
+  "p_depth_change",
+  "p_bulk_change",
+  "p_pulled^2",
+  "p_load^2",
+  "p_drag^2",
+  "p_moved^2",
+  "p_depth_change^2",
+  "p_pulled*is_towel",
+  "p_pulled*is_shirt",
+  "p_pulled*is_pants",
+  "p_load*is_towel",
+  "p_load*is_shirt",
+  "p_load*is_pants",
+  "p_drag*is_towel",
+  "p_drag*is_shirt",
+  "p_drag*is_pants",
+  "p_moved*is_towel",
+  "p_moved*is_shirt",
+  "p_moved*is_pants",
+  "p_depth_change*is_towel",
+  "p_depth_change*is_shirt",
+  "p_depth_change*is_pants",
+  "p_area_ratio*is_towel",
+  "p_area_ratio*is_shirt",
+  "p_area_ratio*is_pants"
+ ],
+ "mean": [
+  0.5135994088215272,
+  0.9598289603192655,
+  0.41110967669058457,
+  0.8710531303103584,
+  0.5731918641767795,
+  0.24145953856346936,
+  0.5537342046361624,
+  0.03274916002183945,
+  0.7064119067377576,
+  0.7126576276421284,
+  0.015320693355869112,
+  0.07537889655899055,
+  0.7963314228247751,
+  0.2871549200331296,
+  0.1994372983024076,
+  0.586775241454399,
+  0.001675083155041028,
+  0.30077496439799906,
+  0.33607831717765263,
+  0.3229756787436129,
+  0.10970200570400412,
+  0.12526541536225788,
+  0.17614225562432217,
+  0.2157308858690849,
+  0.27110655433912423,
+  0.21957446652954685,
+  0.21049680572600968,
+  0.2811786654723919,
+  0.22098215644372698,
+  0.004045707184275809,
+  0.00517248694742539,
+  0.006102499224167903,
+  0.0488573384643154,
+  0.1190276821239356,
+  0.07357451797521798,
+  0.08694548542252412,
+  0.8750722961249277,
+  1.1387612612033309,
+  10.516056734120298,
+  10.405731510878802,
+  22.62682350966512,
+  1.0,
+  1.0850108590599274,
+  0.28847909186615506,
+  1.0034702139965297,
+  -0.014110647056295169,
+  -0.01607465497439951,
+  0.013894097115133017,
+  204.60937220268164,
+  282.6030359391779,
+  0.10409255245960276,
+  0.0012161405517840103,
+  0.012611968087427665,
+  0.02640182687454512,
+  0.04793169046055133,
+  3.4056544079620776,
+  3.926020839743149,
+  3.1843814864150692,
+  3.8471237585254205,
+  3.069448130400695,
+  3.4891596219526897,
+  0.06749617810971809,
+  0.09469923201654633,
+  0.12628368173989063,
+  -0.003403185712412531,
+  -0.0037645700796968,
+  -0.006942891264185817,
+  0.3355382196222871,
+  0.3884209547317942,
+  0.3610516847058469
+ ],
+ "std": [
+  0.15287435231933144,
+  0.05735009053260431,
+  0.17443088139040142,
+  0.20902848746161176,
+  0.08214356822433343,
+  0.5874604297292509,
+  0.22375130843935306,
+  0.024369303322381665,
+  0.2940893660284537,
+  0.255315566955369,
+  0.017531358226799167,
+  0.03951587708515251,
+  0.23864302084422764,
+  0.15606368815203994,
+  0.175467727279161,
+  0.33924380158089695,
+  0.002155235412004672,
+  0.44964048903149745,
+  0.4565760044707178,
+  0.4540869385670057,
+  0.17750540085454697,
+  0.1812560774275527,
+  0.27626675166896886,
+  0.3634240309789002,
+  0.38928272296043126,
+  0.35896256788145425,
+  0.3521469425990259,
+  0.39477590344174934,
+  0.3475828613423167,
+  0.010959128294671053,
+  0.012084661953376288,
+  0.013414329321573253,
+  0.35726050969552814,
+  0.3596794265226675,
+  0.35276091938444376,
+  0.0795900737463838,
+  0.3306369207164342,
+  0.18525405935109351,
+  9.696490240640552,
+  13.203173394645999,
+  30.666308390332095,
+  1e-09,
+  0.1422125175804528,
+  0.14447271820183402,
+  0.0588062218558588,
+  0.031890911796599745,
+  0.046587216669263506,
+  0.020734256710812745,
+  578.5677374396042,
+  707.9969307428933,
+  0.10387838043678564,
+  0.0024123274534823304,
+  0.029445167898743206,
+  0.051964343209369025,
+  0.08469487244112048,
+  7.685028061908721,
+  8.239785431277635,
+  6.364215972910173,
+  10.666430727055804,
+  8.059044110206209,
+  8.214985798017624,
+  0.11664895844192773,
+  0.14760649604080633,
+  0.19805718701292396,
+  0.016241378105057092,
+  0.016236140065540267,
+  0.024794932130683605,
+  0.5072321282317974,
+  0.532306898472618,
+  0.512857531144675
+ ],
+ "weights": [
+  -0.0005786811648611163,
+  0.0030518588786011777,
+  0.0004675383282548054,
+  -0.00017775714173830188,
+  0.00024726308408971507,
+  7.846117300666961e-05,
+  0.0005268451101034282,
+  -0.0010570245646642394,
+  -0.000944042118314897,
+  0.0003198979792761509,
+  -0.00047805694448824486,
+  -0.0008156871802430805,
+  -0.0005740663569654807,
+  -0.000836976684551479,
+  0.0004379633062279619,
+  -0.0009407215345917414,
+  -0.0008238201800574616,
+  0.000328259528316666,
+  0.00010290748317074446,
+  -4.307430515179986e-05,
+  5.125888846441084e-05,
+  0.00029052466186343804,
+  7.16518814230415e-05,
+  -0.0004518405870744419,
+  -0.00027865166590311015,
+  -1.3786232179868745e-05,
+  0.0003481089248623095,
+  -0.00020964580591866725,
+  0.00012041028903944758,
+  -9.630057360876405e-05,
+  -1.5696656494869e-05,
+  -0.000531963115486411,
+  -7.109434738073183e-05,
+  0.0002819073524723653,
+  -8.477196886972229e-05,
+  0.0005669027686989773,
+  -0.00028906764770800084,
+  0.0010045368875731813,
+  -0.0009120934646049851,
+  -0.0008480047192334958,
+  -0.00021006328060120094,
+  0.0,
+  0.0026007645059706883,
+  0.0006409663230828341,
+  -0.0005585034256933266,
+  0.0009594484317655787,
+  -0.0010014416241544723,
+  0.0004727960880376656,
+  -0.00044986763027645446,
+  -0.00017554668640985282,
+  0.0003589962951604033,
+  -0.0008058279701516523,
+  0.0004373979938626361,
+  0.0008088701442196038,
+  -0.00011561302005530937,
+  -0.00034976495710069933,
+  -0.00014398695769776796,
+  -0.0007808864835079599,
+  -0.0004208377108182069,
+  -0.00031572741257096233,
+  -0.0005067636165648306,
+  0.0004974727488632475,
+  0.00035633784179534234,
+  -9.101063961645593e-05,
+  0.0006207714748965768,
+  0.00046213846133000405,
+  0.0005247909618701095,
+  0.0005587548794814978,
+  5.9809617234665136e-05,
+  0.00010647356465211151
+ ],
+ "bias": 0.0011934933487565062,
+ "info": {
+  "samples": 1729,
+  "states": 304,
+  "garments": 108,
+  "runs": [
+   "output/cloud/20261130-175724-spread_branch",
+   "output/cloud/20261130-175744-spread_branch",
+   "output/cloud/20261130-175804-spread_branch",
+   "output/cloud/20261130-175824-spread_branch",
+   "output/cloud/20261130-175844-spread_branch",
+   "output/cloud/20261130-175904-spread_branch"
+  ],
+  "hand pick": 0.0724,
+  "average edge": 0.0743,
+  "best edge tried": 0.16,
+  "grid": {
+   "lam=0.1 K=1 commit=1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.1 K=2 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.1 K=2 commit=0.0": {
+    "gain": 0.0907,
+    "edges tested": 1.23
+   },
+   "lam=0.1 K=2 commit=0.01": {
+    "gain": 0.0921,
+    "edges tested": 1.54
+   },
+   "lam=0.1 K=2 commit=0.02": {
+    "gain": 0.0942,
+    "edges tested": 1.93
+   },
+   "lam=0.1 K=2 commit=0.03": {
+    "gain": 0.0958,
+    "edges tested": 2.3
+   },
+   "lam=0.1 K=2 commit=0.05": {
+    "gain": 0.0964,
+    "edges tested": 2.54
+   },
+   "lam=0.1 K=2 commit=1.0": {
+    "gain": 0.0959,
+    "edges tested": 2.61
+   },
+   "lam=0.1 K=3 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.1 K=3 commit=0.0": {
+    "gain": 0.0906,
+    "edges tested": 1.33
+   },
+   "lam=0.1 K=3 commit=0.01": {
+    "gain": 0.0912,
+    "edges tested": 1.81
+   },
+   "lam=0.1 K=3 commit=0.02": {
+    "gain": 0.094,
+    "edges tested": 2.54
+   },
+   "lam=0.1 K=3 commit=0.03": {
+    "gain": 0.0956,
+    "edges tested": 3.22
+   },
+   "lam=0.1 K=3 commit=0.05": {
+    "gain": 0.0967,
+    "edges tested": 3.68
+   },
+   "lam=0.1 K=3 commit=1.0": {
+    "gain": 0.0968,
+    "edges tested": 3.83
+   },
+   "lam=0.1 K=4 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.1 K=4 commit=0.0": {
+    "gain": 0.0919,
+    "edges tested": 1.38
+   },
+   "lam=0.1 K=4 commit=0.01": {
+    "gain": 0.0936,
+    "edges tested": 2.01
+   },
+   "lam=0.1 K=4 commit=0.02": {
+    "gain": 0.0971,
+    "edges tested": 3.03
+   },
+   "lam=0.1 K=4 commit=0.03": {
+    "gain": 0.0994,
+    "edges tested": 3.98
+   },
+   "lam=0.1 K=4 commit=0.05": {
+    "gain": 0.1006,
+    "edges tested": 4.63
+   },
+   "lam=0.1 K=4 commit=1.0": {
+    "gain": 0.1007,
+    "edges tested": 4.85
+   },
+   "lam=0.1 K=6 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.1 K=6 commit=0.0": {
+    "gain": 0.0928,
+    "edges tested": 1.46
+   },
+   "lam=0.1 K=6 commit=0.01": {
+    "gain": 0.0942,
+    "edges tested": 2.31
+   },
+   "lam=0.1 K=6 commit=0.02": {
+    "gain": 0.0979,
+    "edges tested": 3.8
+   },
+   "lam=0.1 K=6 commit=0.03": {
+    "gain": 0.1001,
+    "edges tested": 5.17
+   },
+   "lam=0.1 K=6 commit=0.05": {
+    "gain": 0.1016,
+    "edges tested": 6.14
+   },
+   "lam=0.1 K=6 commit=1.0": {
+    "gain": 0.1017,
+    "edges tested": 6.46
+   },
+   "lam=0.1 K=pre only commit=None": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.3 K=1 commit=1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.3 K=2 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.3 K=2 commit=0.0": {
+    "gain": 0.0905,
+    "edges tested": 1.22
+   },
+   "lam=0.3 K=2 commit=0.01": {
+    "gain": 0.0931,
+    "edges tested": 1.59
+   },
+   "lam=0.3 K=2 commit=0.02": {
+    "gain": 0.0957,
+    "edges tested": 2.04
+   },
+   "lam=0.3 K=2 commit=0.03": {
+    "gain": 0.0966,
+    "edges tested": 2.41
+   },
+   "lam=0.3 K=2 commit=0.05": {
+    "gain": 0.0968,
+    "edges tested": 2.6
+   },
+   "lam=0.3 K=2 commit=1.0": {
+    "gain": 0.0967,
+    "edges tested": 2.63
+   },
+   "lam=0.3 K=3 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.3 K=3 commit=0.0": {
+    "gain": 0.0906,
+    "edges tested": 1.3
+   },
+   "lam=0.3 K=3 commit=0.01": {
+    "gain": 0.0923,
+    "edges tested": 1.92
+   },
+   "lam=0.3 K=3 commit=0.02": {
+    "gain": 0.095,
+    "edges tested": 2.76
+   },
+   "lam=0.3 K=3 commit=0.03": {
+    "gain": 0.0964,
+    "edges tested": 3.42
+   },
+   "lam=0.3 K=3 commit=0.05": {
+    "gain": 0.0967,
+    "edges tested": 3.76
+   },
+   "lam=0.3 K=3 commit=1.0": {
+    "gain": 0.097,
+    "edges tested": 3.84
+   },
+   "lam=0.3 K=4 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.3 K=4 commit=0.0": {
+    "gain": 0.0918,
+    "edges tested": 1.35
+   },
+   "lam=0.3 K=4 commit=0.01": {
+    "gain": 0.0946,
+    "edges tested": 2.16
+   },
+   "lam=0.3 K=4 commit=0.02": {
+    "gain": 0.098,
+    "edges tested": 3.33
+   },
+   "lam=0.3 K=4 commit=0.03": {
+    "gain": 0.0997,
+    "edges tested": 4.27
+   },
+   "lam=0.3 K=4 commit=0.05": {
+    "gain": 0.1001,
+    "edges tested": 4.74
+   },
+   "lam=0.3 K=4 commit=1.0": {
+    "gain": 0.1004,
+    "edges tested": 4.86
+   },
+   "lam=0.3 K=6 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=0.3 K=6 commit=0.0": {
+    "gain": 0.0926,
+    "edges tested": 1.42
+   },
+   "lam=0.3 K=6 commit=0.01": {
+    "gain": 0.0949,
+    "edges tested": 2.55
+   },
+   "lam=0.3 K=6 commit=0.02": {
+    "gain": 0.0983,
+    "edges tested": 4.22
+   },
+   "lam=0.3 K=6 commit=0.03": {
+    "gain": 0.0998,
+    "edges tested": 5.6
+   },
+   "lam=0.3 K=6 commit=0.05": {
+    "gain": 0.1008,
+    "edges tested": 6.3
+   },
+   "lam=0.3 K=6 commit=1.0": {
+    "gain": 0.1011,
+    "edges tested": 6.46
+   },
+   "lam=0.3 K=pre only commit=None": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=1.0 K=1 commit=1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=1.0 K=2 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=1.0 K=2 commit=0.0": {
+    "gain": 0.0918,
+    "edges tested": 1.19
+   },
+   "lam=1.0 K=2 commit=0.01": {
+    "gain": 0.094,
+    "edges tested": 1.74
+   },
+   "lam=1.0 K=2 commit=0.02": {
+    "gain": 0.0961,
+    "edges tested": 2.33
+   },
+   "lam=1.0 K=2 commit=0.03": {
+    "gain": 0.096,
+    "edges tested": 2.56
+   },
+   "lam=1.0 K=2 commit=0.05": {
+    "gain": 0.096,
+    "edges tested": 2.65
+   },
+   "lam=1.0 K=2 commit=1.0": {
+    "gain": 0.096,
+    "edges tested": 2.66
+   },
+   "lam=1.0 K=3 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=1.0 K=3 commit=0.0": {
+    "gain": 0.0924,
+    "edges tested": 1.27
+   },
+   "lam=1.0 K=3 commit=0.01": {
+    "gain": 0.0945,
+    "edges tested": 2.22
+   },
+   "lam=1.0 K=3 commit=0.02": {
+    "gain": 0.0966,
+    "edges tested": 3.27
+   },
+   "lam=1.0 K=3 commit=0.03": {
+    "gain": 0.0965,
+    "edges tested": 3.67
+   },
+   "lam=1.0 K=3 commit=0.05": {
+    "gain": 0.0969,
+    "edges tested": 3.84
+   },
+   "lam=1.0 K=3 commit=1.0": {
+    "gain": 0.0972,
+    "edges tested": 3.86
+   },
+   "lam=1.0 K=4 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=1.0 K=4 commit=0.0": {
+    "gain": 0.0928,
+    "edges tested": 1.32
+   },
+   "lam=1.0 K=4 commit=0.01": {
+    "gain": 0.0968,
+    "edges tested": 2.59
+   },
+   "lam=1.0 K=4 commit=0.02": {
+    "gain": 0.0997,
+    "edges tested": 4.03
+   },
+   "lam=1.0 K=4 commit=0.03": {
+    "gain": 0.0997,
+    "edges tested": 4.61
+   },
+   "lam=1.0 K=4 commit=0.05": {
+    "gain": 0.1003,
+    "edges tested": 4.85
+   },
+   "lam=1.0 K=4 commit=1.0": {
+    "gain": 0.1006,
+    "edges tested": 4.88
+   },
+   "lam=1.0 K=6 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=1.0 K=6 commit=0.0": {
+    "gain": 0.0934,
+    "edges tested": 1.39
+   },
+   "lam=1.0 K=6 commit=0.01": {
+    "gain": 0.0972,
+    "edges tested": 3.15
+   },
+   "lam=1.0 K=6 commit=0.02": {
+    "gain": 0.1003,
+    "edges tested": 5.22
+   },
+   "lam=1.0 K=6 commit=0.03": {
+    "gain": 0.0998,
+    "edges tested": 6.08
+   },
+   "lam=1.0 K=6 commit=0.05": {
+    "gain": 0.1013,
+    "edges tested": 6.42
+   },
+   "lam=1.0 K=6 commit=1.0": {
+    "gain": 0.1015,
+    "edges tested": 6.46
+   },
+   "lam=1.0 K=pre only commit=None": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=3.0 K=1 commit=1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=3.0 K=2 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=3.0 K=2 commit=0.0": {
+    "gain": 0.0917,
+    "edges tested": 1.17
+   },
+   "lam=3.0 K=2 commit=0.01": {
+    "gain": 0.0944,
+    "edges tested": 2.1
+   },
+   "lam=3.0 K=2 commit=0.02": {
+    "gain": 0.0949,
+    "edges tested": 2.58
+   },
+   "lam=3.0 K=2 commit=0.03": {
+    "gain": 0.0951,
+    "edges tested": 2.64
+   },
+   "lam=3.0 K=2 commit=0.05": {
+    "gain": 0.0951,
+    "edges tested": 2.66
+   },
+   "lam=3.0 K=2 commit=1.0": {
+    "gain": 0.0951,
+    "edges tested": 2.66
+   },
+   "lam=3.0 K=3 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=3.0 K=3 commit=0.0": {
+    "gain": 0.0926,
+    "edges tested": 1.24
+   },
+   "lam=3.0 K=3 commit=0.01": {
+    "gain": 0.0957,
+    "edges tested": 2.83
+   },
+   "lam=3.0 K=3 commit=0.02": {
+    "gain": 0.0968,
+    "edges tested": 3.71
+   },
+   "lam=3.0 K=3 commit=0.03": {
+    "gain": 0.0973,
+    "edges tested": 3.84
+   },
+   "lam=3.0 K=3 commit=0.05": {
+    "gain": 0.0975,
+    "edges tested": 3.86
+   },
+   "lam=3.0 K=3 commit=1.0": {
+    "gain": 0.0975,
+    "edges tested": 3.86
+   },
+   "lam=3.0 K=4 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=3.0 K=4 commit=0.0": {
+    "gain": 0.0928,
+    "edges tested": 1.29
+   },
+   "lam=3.0 K=4 commit=0.01": {
+    "gain": 0.0991,
+    "edges tested": 3.43
+   },
+   "lam=3.0 K=4 commit=0.02": {
+    "gain": 0.1003,
+    "edges tested": 4.68
+   },
+   "lam=3.0 K=4 commit=0.03": {
+    "gain": 0.101,
+    "edges tested": 4.85
+   },
+   "lam=3.0 K=4 commit=0.05": {
+    "gain": 0.1012,
+    "edges tested": 4.88
+   },
+   "lam=3.0 K=4 commit=1.0": {
+    "gain": 0.1012,
+    "edges tested": 4.88
+   },
+   "lam=3.0 K=6 commit=-1.0": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   },
+   "lam=3.0 K=6 commit=0.0": {
+    "gain": 0.093,
+    "edges tested": 1.34
+   },
+   "lam=3.0 K=6 commit=0.01": {
+    "gain": 0.0986,
+    "edges tested": 4.32
+   },
+   "lam=3.0 K=6 commit=0.02": {
+    "gain": 0.0997,
+    "edges tested": 6.17
+   },
+   "lam=3.0 K=6 commit=0.03": {
+    "gain": 0.1009,
+    "edges tested": 6.41
+   },
+   "lam=3.0 K=6 commit=0.05": {
+    "gain": 0.1012,
+    "edges tested": 6.46
+   },
+   "lam=3.0 K=6 commit=1.0": {
+    "gain": 0.1012,
+    "edges tested": 6.46
+   },
+   "lam=3.0 K=pre only commit=None": {
+    "gain": 0.0906,
+    "edges tested": 1.0
+   }
+  },
+  "chosen": {
+   "lambda": 3.0,
+   "K": 3,
+   "commit": 0.05,
+   "gain": 0.0975,
+   "edges tested": 3.86,
+   "vs hand": 0.0251
+  },
+  "chosen_per_item_vs_hand": {
+   "towel": 0.0178,
+   "shirt": 0.0328,
+   "pants": 0.0246
+  },
+  "within_state_spearman": {
+   "hand": -0.005,
+   "pre": 0.197,
+   "probe": 0.245
+  },
+  "top_weights": {
+   "bulk_side": 0.0031,
+   "p_area_ratio": 0.0026,
+   "h_band": -0.0011,
+   "p_span": 0.001,
+   "p_bulk_change": -0.001,
+   "p_depth_change": 0.001,
+   "thick_band": -0.0009,
+   "thick_band^2": -0.0009,
+   "p_load": -0.0009,
+   "p_drag": -0.0008,
+   "edge_len^2": -0.0008,
+   "h_band^2": -0.0008,
+   "h_max_band": -0.0008,
+   "p_pulled*is_shirt": 0.0008,
+   "p_depth_change^2": -0.0008
+  }
+ }
+}
