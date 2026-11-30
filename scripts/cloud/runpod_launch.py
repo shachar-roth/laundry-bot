@@ -215,9 +215,20 @@ def run(args) -> int:
         for cloud in clouds:
             try:
                 pod = api("POST", "/pods", {**body, "cloud": cloud, "gpu": {"id": gpu_id, "count": 1, "minCudaVersion": "12.8", **vcpu}})
-                break
             except RuntimeError as e:
                 log(f"{gpu_id} ({cloud.lower()}): not available - {str(e)[:160]}")
+                continue
+            # the price is only known once the machine exists: over the cap, give it straight back (costs a fraction of a cent)
+            if float(pod.get("cost") or 0) > args.max_hourly:
+                log(f"{gpu_id} ({cloud.lower()}): ${pod.get('cost')}/hour is over --max-hourly {args.max_hourly}, deleting it")
+                try:
+                    api("DELETE", f"/pods/{pod['id']}")
+                except RuntimeError as e:
+                    log(f"could not delete {pod['id']}: {e} - delete it in the RunPod console")
+                    return 4
+                pod = None
+                continue
+            break
         if pod:
             break
     if not pod:
@@ -284,7 +295,7 @@ def main() -> int:
     r.add_argument("--gpus", default="debug", help=f"one of {list(GPU_LISTS)} or a comma-separated list of RunPod GPU names")
     r.add_argument("--args", default="", help="arguments passed to the job script")
     r.add_argument("--max-minutes", type=int, default=30)
-    r.add_argument("--max-hourly", type=float, default=1.0,
+    r.add_argument("--max-hourly", type=float, default=1.0,  # also refuses dearer machines
                    help="$/hour assumed for the balance check (our GPU lists top out near $0.9); with N launches at once, check N x this yourself")
     r.add_argument("--min-vcpus", type=int, default=0, help="only machines with at least this many CPU cores (our sims are CPU-bound)")
     r.add_argument("--ignore-balance", action="store_true", help="start even if the balance can't cover --max-minutes")
