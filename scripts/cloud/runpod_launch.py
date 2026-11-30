@@ -168,6 +168,19 @@ def run(args) -> int:
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + f"-{args.job}"
     gpus = GPU_LISTS.get(args.gpus) or [g.strip() for g in args.gpus.split(",")]
     reap_stale()
+    # Prepaid account: when the balance runs out RunPod deletes every machine at
+    # once, so don't start one that can't afford its own time limit.
+    try:
+        balance = float((api("GET", "/billing/balance") or {}).get("balanceAmount"))
+    except (RuntimeError, TypeError, ValueError) as e:
+        balance = None
+        log(f"could not read the account balance ({str(e)[:120]}) - starting anyway")
+    if balance is not None:
+        need = args.max_hourly * (args.max_minutes + 15) / 60
+        log(f"account balance ${balance:.2f}; this run may cost up to ${need:.2f}")
+        if balance < need and not args.ignore_balance:
+            log("not enough balance - add funds in the RunPod console (Billing), or pass --ignore-balance")
+            return 3
 
     body = {
         "name": NAME_PREFIX + run_id,
@@ -219,6 +232,9 @@ def run(args) -> int:
             try:
                 p = api("GET", f"/pods/{pod_id}")
             except RuntimeError as e:
+                if "HTTP 404" in str(e):  # deleted under us - usually RunPod, when the balance ran out
+                    status = "machine deleted by RunPod (balance ran out?) before it finished"
+                    break
                 log(f"status check failed: {e}")
                 p = {}
             state = p.get("status")
@@ -235,7 +251,7 @@ def run(args) -> int:
         status = "interrupted"
     finally:
         cost_per_hr = float(pod.get("cost") or 0)
-        if status != "done":
+        if status != "done" and not status.startswith("machine deleted"):
             save_logs(pod_id, run_id)
         delete_pod(pod_id)
         minutes = (time.time() - t0) / 60
@@ -248,6 +264,8 @@ def run(args) -> int:
         done = dest / "DONE.json"
         if done.exists():
             log("DONE.json: " + done.read_text().strip())
+        else:
+            log("no DONE.json: these are the partial results the machine uploaded while it ran")
     return 0 if status == "done" else 1
 
 
@@ -259,6 +277,9 @@ def main() -> int:
     r.add_argument("--gpus", default="debug", help=f"one of {list(GPU_LISTS)} or a comma-separated list of RunPod GPU names")
     r.add_argument("--args", default="", help="arguments passed to the job script")
     r.add_argument("--max-minutes", type=int, default=30)
+    r.add_argument("--max-hourly", type=float, default=1.0,
+                   help="$/hour assumed for the balance check (our GPU lists top out near $0.9); with N launches at once, check N x this yourself")
+    r.add_argument("--ignore-balance", action="store_true", help="start even if the balance can't cover --max-minutes")
     r.add_argument("--pip", default="", help='extra packages to install on the machine first, e.g. "newton==1.9.0" (try before rebuilding the image)')
     r.add_argument("--cloud", default="any", choices=["any", "secure", "community"])
     r.add_argument("--image", default=IMAGE)

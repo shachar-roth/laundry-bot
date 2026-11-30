@@ -41,10 +41,26 @@ fi
 gpu_files() { find "$WARP_DIR" -type f \( -name '*.cubin' -o -name '*.meta' \) | wc -l; }
 cache_files_before=$(gpu_files)
 
+# Upload partial results every PARTIAL_MINUTES while the job runs, so a machine
+# that is killed (e.g. the RunPod balance ran out) still leaves its data behind.
+# DONE.json is only written at the end, so the launcher can tell the difference.
+upload_partial() {
+    python3 - <<'PY' > /dev/null 2>&1 || note "partial upload failed"
+import os
+from huggingface_hub import upload_folder
+upload_folder(repo_id=os.environ["HF_REPO"], repo_type="dataset", folder_path="/workspace/out",
+              path_in_repo=f"runs/{os.environ['RUN_ID']}", commit_message=f"run {os.environ['RUN_ID']} (partial)",
+              ignore_patterns=["_*", "_*/**", "**/_*/**", "DONE.json"])
+PY
+}
+( while sleep "$(( ${PARTIAL_MINUTES:-15} * 60 ))"; do upload_partial; done ) &
+partial_pid=$!
+
 start=$(date +%s)
 # shellcheck disable=SC2086
 timeout "${MAX_MINUTES}m" bash "scripts/cloud/jobs/${JOB}.sh" "$OUT" ${JOB_ARGS:-} >> "$OUT/log.txt" 2>&1
 code=$?
+kill "$partial_pid" 2> /dev/null; wait "$partial_pid" 2> /dev/null
 [ "$code" = 124 ] && note "job hit the ${MAX_MINUTES} min limit"
 note "job finished with exit code $code after $(( $(date +%s) - start )) s"
 python3 - "$code" "$(( $(date +%s) - start ))" <<'PY'

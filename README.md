@@ -75,6 +75,12 @@ GPU rendering of the 1920x1440 camera: 5 ms per frame (CPU: ~120 ms).
 
 - **Secrets** live in RunPod's settings, never in the code: `github_token`
   (read this repository) and `laundry-bot-runs-token` (write the results dataset).
+- **Prepaid balance.** When the RunPod balance hits zero, RunPod deletes every
+  machine at once (this cost 8 machines' work on 2026-11-30). The launcher now
+  refuses to start a machine the balance can't cover for its `--max-minutes`
+  (with N launches at once, check N times that yourself). Machines upload
+  partial results every 15 min, so a killed run still leaves the finished
+  part (no `DONE.json`).
 
 ## How it is organised
 
