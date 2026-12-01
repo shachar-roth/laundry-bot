@@ -49,6 +49,7 @@ def main() -> None:
                     help="save what the robots saw at the first edge choice (height map, outline, candidates) to this .npz")
     ap.add_argument("--decision-only", action="store_true", help="stop right after the first edge choice (with --dump-decision)")
     ap.add_argument("--no-images", action="store_true")
+    ap.add_argument("--video", action="store_true", help="also record <tag>.mp4: the ceiling camera, 15x real time")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     tag = args.tag or f"{args.item}_s{args.seed}_{args.strategy}"
@@ -138,6 +139,19 @@ def main() -> None:
     before = None
     clock = time.perf_counter
     spent = dict(physics=0.0, render=0.0, perceive=0.0, brain=0.0)  # wall seconds, to see what limits a run
+    video, next_frame = None, 0.0
+    VIDEO_EVERY = 0.5  # sim seconds per frame; played at 30 fps = 15x real time
+    LABEL = {"edge": "hand rule", "edge-learned": "learned pick", "edge-probe": "test then commit"}.get(args.strategy, args.strategy)
+
+    def video_frame(frame):
+        img = cv2.resize(draw_overlay(d, frame)[:, :, ::-1], (960, 720), interpolation=cv2.INTER_AREA)
+        cv2.rectangle(img, (0, 0), (960, 64), (0, 0, 0), -1)
+        cv2.putText(img, f"{LABEL}   {args.item} seed {args.seed}   t = {world.time:5.0f} s   flat {coverage():.2f}", (12, 26),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2, cv2.LINE_AA)
+        last = next((m for _, m in reversed(d.events) if "wrist camera moved" not in m), "")
+        cv2.putText(img, last[:90], (12, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 220, 255), 1, cv2.LINE_AA)
+        video.write(img)
+
     while world.time < args.max_time:
         c0 = clock()
         world.step(CTRL_DT)
@@ -151,6 +165,11 @@ def main() -> None:
         spent["perceive"] += c3 - c2
         if before is None and d.cam.calibrated:
             before = frame
+        if args.video and d.cam.calibrated and world.time >= next_frame:
+            if video is None:
+                video = cv2.VideoWriter(str(args.out / f"{tag}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (960, 720))
+            video_frame(frame)
+            next_frame = world.time + VIDEO_EVERY
         try:
             c4 = clock()
             next(t)
@@ -164,6 +183,11 @@ def main() -> None:
             break
         if args.decision_only and decided:
             break
+    if video is not None:
+        last = camera.capture()
+        for _ in range(60):  # hold the final state for 2 s
+            video_frame(last)
+        video.release()
     if not args.no_images and before is not None:
         after = draw_overlay(d, camera.capture())
         crop = lambda img: cv2.resize(img[160:1280, 400:1520], (420, 420))

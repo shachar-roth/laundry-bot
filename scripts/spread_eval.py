@@ -28,7 +28,10 @@ def main() -> int:
     ap.add_argument("--strategies", nargs="+", default=["diagonal", "edge"])
     ap.add_argument("--workers", type=int, default=4, help="trials running at once on the GPU")
     ap.add_argument("--max-time", type=float, default=None, help="sim seconds per trial (testing edges takes longer)")
+    ap.add_argument("--video", action="store_true", help="record each trial as an mp4")
     args = ap.parse_args()
+    if args.video:
+        args.trial_args += " --video"
     if args.max_time is not None:
         args.trial_args += f" --max-time {args.max_time}"
     args.out.mkdir(parents=True, exist_ok=True)
