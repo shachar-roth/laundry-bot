@@ -80,7 +80,10 @@ GPU rendering of the 1920x1440 camera: 5 ms per frame (CPU: ~120 ms).
   process at a time: 8 sims on an RTX A4500 got 0.79 simulated s per wall s in
   total, barely more than 1 sim alone (0.65); with MPS 3.5, and 4.5 for 16 sims
   on 5 CPU cores (`parallel_bench` job). A faster GPU doesn't help (kernels too
-  small); pass `--workers auto` to size sims to the machine's cores, RAM and GPU memory.
+  small); pass `--workers auto` to size sims to the machine's cores, RAM and GPU memory
+  (at most 16, keeping 2 GB of GPU memory free: 20 sims filling a 24 GB RTX 4090 ran ~4x
+  slower per machine than 13 on a $0.24/h RTX 2000 Ada). Cheap cards give the most per
+  dollar, so the launcher refuses machines over `--max-hourly` (default $0.50).
 - **Prepaid balance.** When the RunPod balance hits zero, RunPod deletes every
   machine at once (this cost 8 machines' work on 2026-11-30). The launcher now
   refuses to start a machine the balance can't cover for its `--max-minutes`
@@ -223,7 +226,7 @@ laid out perfectly. Both strategies start from the same crumple.
 
 - **diagonal** (old): grab two far-apart points and pull apart. Pulling the
   fabric taut turns it into a rope, and laying it down often undoes the gain.
-- **edge** (new, default): find two neighbouring corners of one edge (outline
+- **edge**: find two neighbouring corners of one edge (outline
   from the ceiling camera, corner confirmed by the wrist camera), lift,
   pull the edge straight, then both robots back away together so the rest of
   the fabric unrolls behind it, toward where the garment belongs.
@@ -265,7 +268,7 @@ fraction from one spread. Scored on garments the models never saw
 | how the edge is chosen | gain per spread |
 |---|---|
 | average edge | +0.071 |
-| hand-written score (default) | +0.081 |
+| hand-written score (`edge`) | +0.081 |
 | small CNN on the image patches | +0.082 |
 | **ridge on the numbers** (`edge-learned`) | **+0.087** |
 | best of the 6 edges tried (needs hindsight) | +0.155 |
@@ -273,19 +276,61 @@ fraction from one spread. Scored on garments the models never saw
 - The sim is repeatable (the same edge twice differs by ~0.02), so the gap to
   the best edge is real, but a single look from above barely predicts it.
 - Ridge beats the hand rule on every fold split tried (+0.004 to +0.008), but
-  every 95% interval includes 0: a trend, not a proven win. So `edge` stays
-  the default and `edge-learned` (model in `laundrybot/models/edge_scorer.json`)
-  is opt-in. Towels and pants gain most; shirts not at all.
+  every 95% interval includes 0 offline; the closed-loop test below settles it.
+  Towels and pants gain most offline; shirts not at all.
 - The CNN went from clearly worse (+0.065 with half the data) to a tie, so
   more data helps it. It isn't saved yet.
 - On a very crumpled garment (most states are under half flat) nearly all of
   it is thicker than one layer, so the height map shows little difference
   between one edge and another.
 
-Next: **test an edge before committing to it** - grab, lift ~10 cm, watch with
-the cameras how much fabric comes up and how fast it goes taut, and put it
-down and try another if it looks poor. A few seconds of robot time, no new
-hardware.
+### Testing an edge before committing to it (`edge-probe`)
+
+A look from above barely predicts how well an edge will spread, so the robots
+test it: grab the edge, lift ~10 cm, pull it straight, then measure (how far it
+pulled before going taut, how much the wrist motors strain, how much the
+outline and the height map changed - `probe_features`, `laundrybot/spreading.py`).
+A second ridge model predicts the spread from those numbers plus the look from
+above. Policy: test edges in the learned order, commit to one predicted clearly
+good, else after 3 tests lay the last one down and go back to the best. No new
+hardware: the same cameras and the arm's own motor readings.
+
+```bash
+python scripts/cloud/runpod_launch.py run spread_branch --args "--seed-range 76 81 --picks 0 1 2 3 4 5 0 --rollout 2 --workers auto" --max-minutes 180   # ~75 min, ~$0.35 per machine
+python scripts/train_probe_scorer.py output/cloud/<the probe runs>      # writes laundrybot/models/probe_scorer.json
+```
+
+Data: 108 new garments (seeds 76-111), 1,729 tested edges, ~$2 on 6 GPUs.
+Offline on held-out garments, gain per spread: hand rule +0.072, learned look
++0.091, **test 3 then commit +0.098**, best of the 6 with hindsight +0.160.
+
+**Closed loop** - the real test, since testing an edge does move the cloth.
+169 fresh crumples (seeds 200-269, towel / shirt / pants), each spread by all
+three strategies from the same start, up to 6 spreads:
+
+```bash
+python scripts/cloud/runpod_launch.py run spread_eval --args "--seed-range 200 209 --strategies edge edge-learned edge-probe --workers auto --max-time 1500" --max-minutes 300   # ~2-4 h, ~$0.5-1 per machine
+python scripts/compare_spread.py output/cloud/<the eval runs>
+```
+
+| strategy | final flat (mean) | vs hand rule (95% CI) | better / worse | sim time |
+|---|---|---|---|---|
+| hand rule (`edge`) | 0.585 | - | - | 169 s |
+| **learned look (`edge-learned`, now the default)** | **0.642** | **+0.057 (+0.022 .. +0.093)** | 90 / 72 | 238 s |
+| test then commit (`edge-probe`) | 0.649 | +0.064 (+0.028 .. +0.099) | 101 / 63 | 729 s |
+
+- The learned pick is a real win in closed loop (larger than offline
+  suggested), so `edge-learned` is now the default.
+- Testing edges adds only **+0.007 (-0.026 .. +0.041)** on top of the learned
+  pick, for 3x the time (13 edges tested per garment): no proven gain, so it
+  stays opt-in. Per item it helps shirts (+0.118 vs +0.096 over the hand rule)
+  and pants (+0.032 vs +0.019) and is slightly worse on towels (+0.046 vs +0.057);
+  none of these per-item gaps is significant.
+- The offline estimate of what probing adds (+0.007) matched closed loop
+  exactly, so the offline branch test is a trustworthy cheap filter.
+- Next ideas for the probe: shake or lift higher to see what's folded under
+  (a 10 cm lift barely moves a sleeve folded beneath); learn from the probe's
+  camera images rather than a few numbers.
 
 ### Staying in view
 

@@ -31,7 +31,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--strategy", default="edge", choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe"])
+    ap.add_argument("--strategy", default="edge-learned", choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe"])
     ap.add_argument("--probe-model", type=Path, default=None, help="edge-probe: probe scorer file (default: the one in the package)")
     ap.add_argument("--probe-max", type=int, default=None, help="edge-probe: edges to test per spread")
     ap.add_argument("--probe-commit", type=float, default=None, help="edge-probe: commit threshold")

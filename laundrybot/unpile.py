@@ -43,7 +43,7 @@ class Unpiler(Director):
     SWEEP = 0.35  # sideways sweep while laying the item down
     MAX_SPREADS = 4
     NO_GAIN_PATIENCE = 2  # stop after this many spreads in a row that didn't help
-    SPREAD_STRATEGY = "edge"  # or "diagonal"; edge won 13 of 15 crumpled garments (README, spreading)
+    SPREAD_STRATEGY = "edge-learned"  # learned edge pick: +0.057 final flatness over the hand rule on 169 new garments (README)
     # also "edge-learned" (wrist survey + learned ridge scorer, slightly ahead in sim: README), "edge-net" (CNN)
     # and "edge-explore" (data collection)
     EXPLORE = 0.5  # edge-explore: chance of a random candidate instead of the hand-written pick
