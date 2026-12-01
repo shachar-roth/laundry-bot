@@ -250,8 +250,9 @@ def run(args) -> int:
             try:
                 p = api("GET", f"/pods/{pod_id}")
             except RuntimeError as e:
-                if "HTTP 404" in str(e):  # deleted under us - usually RunPod, when the balance ran out
-                    status = "machine deleted by RunPod (balance ran out?) before it finished"
+                if "HTTP 404" in str(e):  # gone: it finished and deleted itself, or RunPod deleted it (balance ran out)
+                    status = "done" if f"runs/{run_id}/DONE.json" in hf_files(run_id) else \
+                        "machine deleted by RunPod (balance ran out?) before it finished"
                     break
                 log(f"status check failed: {e}")
                 p = {}
