@@ -31,7 +31,7 @@ class HybridRobot(SimRobot):
             self.set_gripper(False)
         self.tool, self._tool_prev = tool, None
         m = self.world.model
-        rod = m.geom(f"{self.name}_rod").id
+        rod = self._rod_geom = m.geom(f"{self.name}_rod").id
         m.geom_rgba[rod, 3] = 1.0 if tool else 0.0
         m.geom_rgba[self._tip_geom, 3] = 0.0 if tool else 1.0
         if tool:
@@ -40,9 +40,14 @@ class HybridRobot(SimRobot):
             self.world.cloth.park_tool(self.name)
 
     def _place_tool(self) -> None:
+        import mujoco
+
         d = self.world.data
-        pos = d.xpos[self._tip_body].copy()
-        w, x, y, z = d.xquat[self._tip_body]
+        g = self._rod_geom
+        pos = d.geom_xpos[g].copy()
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, d.geom_xmat[g])
+        w, x, y, z = q
         dt = self.world.cloth.frame_dt
         vel = (0.0, 0.0, 0.0) if self._tool_prev is None else tuple((pos - self._tool_prev) / dt)
         self._tool_prev = pos

@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from ..geometry import DEFAULT_GEOMETRY, RobotGeometry
-from ..interfaces import ROD_SIZE
+from ..interfaces import ROD_GRIP_TILT, ROD_SIZE
 from ..perception import ARUCO_DICT
 from .garments import PantsSpec, ShirtSpec, TowelSpec  # noqa: F401  (re-exported)
 
@@ -64,6 +64,7 @@ LANDMARK_SIZE = 0.18  # fits on an A4 sheet
 # forward direction, y across). Drawn on the tip body, invisible until taken; the cloth sim has
 # its own copy (newtonsim/cloth.py) that touches the fabric.
 ROD_HALF = (ROD_SIZE[1] / 2, ROD_SIZE[0] / 2, ROD_SIZE[2] / 2)
+ROD_SIGN = 1.0  # direction of the handle's bend about the hand's pitch axis
 LANDMARK_FIRST_ID = 20
 
 
@@ -183,7 +184,7 @@ def _robot_xml(r: RobotSpec, g: RobotGeometry) -> str:
             <geom type="capsule" fromto="0 0 0 0 0 {-(g.finger - 0.015):.4f}" size="0.011" rgba=".2 .2 .2 1" {arm_geom} mass="0.05"/>
             <body name="{r.name}_tip" pos="0 0 {-g.finger}">
               <geom name="{r.name}_tipgeom" type="sphere" size="0.012" rgba=".2 .9 .2 1" {arm_geom} mass="0.01"/>
-              <geom name="{r.name}_rod" type="box" size="{ROD_HALF[0]} {ROD_HALF[1]} {ROD_HALF[2]}" rgba=".72 .52 .3 0" contype="0" conaffinity="0" mass="0.001"/>
+              <geom name="{r.name}_rod" type="box" euler="0 {ROD_SIGN * ROD_GRIP_TILT:.4f} 0" size="{ROD_HALF[0]} {ROD_HALF[1]} {ROD_HALF[2]}" rgba=".72 .52 .3 0" contype="0" conaffinity="0" mass="0.001"/>
             </body>
           </body>
         </body>

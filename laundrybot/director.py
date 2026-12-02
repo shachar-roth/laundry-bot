@@ -24,7 +24,7 @@ import numpy as np
 
 from .geometry import RobotGeometry
 from .interfaces import RobotDriver
-from .kinematics import Unreachable, arm_ik_auto, max_height, max_reach
+from .kinematics import HAND_DOWN, Unreachable, arm_ik, arm_ik_auto, max_height, max_reach
 from .perception import (
     CameraModel,
     ClothDetector,
@@ -259,16 +259,19 @@ class Director:
         rs.driver.set_base_velocity(c * v_world[0] + s * v_world[1], -s * v_world[0] + c * v_world[1], wz)
 
     # ------------------------------------------------------------------ arm
-    def set_tip(self, rs: RobotState, r: float, z: float) -> None:
-        rs.driver.set_arm_joints(arm_ik_auto(self.g, r, z))
+    def set_tip(self, rs: RobotState, r: float, z: float, tilt: float | None = None) -> None:
+        """tilt: hold the hand exactly this far forward of straight down (e.g. to
+        keep a tool level); default: straight down where it can, else tilted."""
+        q = arm_ik_auto(self.g, r, z) if tilt is None else arm_ik(self.g, r, z, HAND_DOWN + tilt)
+        rs.driver.set_arm_joints(q)
         rs.tip = np.array([r, z])
 
-    def move_arm(self, rs: RobotState, r: float, z: float, speed: float = 0.3) -> Task:
+    def move_arm(self, rs: RobotState, r: float, z: float, speed: float = 0.3, tilt: float | None = None) -> Task:
         start, goal = rs.tip.copy(), np.array([r, z], float)
         n = max(1, math.ceil(np.linalg.norm(goal - start) / (speed * CTRL_DT)))
         for i in range(1, n + 1):
             p = start + (goal - start) * i / n
-            self.set_tip(rs, *p)
+            self.set_tip(rs, *p, tilt=tilt)
             yield
         yield from self.wait(0.3)  # let the servos catch up
 

@@ -14,6 +14,10 @@ import numpy as np
 # The rod tool (RobotDriver.hold_tool("rod")): length across the hand, width along it,
 # thickness, in metres. Held level, its middle where the fingertip would be.
 ROD_SIZE = (0.40, 0.03, 0.006)
+# The rod's handle is bent: the rod lies level when the hand is tilted this far forward
+# from pointing straight down (radians). With the hand straight down an SO-101 reaches only
+# ~35 cm at floor height; tilted 40 degrees, ~44 cm.
+ROD_GRIP_TILT = 0.698
 
 
 class Camera(Protocol):
@@ -85,8 +89,8 @@ class RobotDriver(Protocol):
     def hold_tool(self, tool: str | None) -> None:
         """Optional. Take a tool from its clip on the base, or put it back (None).
         "rod": a light flat rod (ROD_SIZE: 40 x 3 x 0.6 cm, e.g. a wooden slat with a
-        tapered edge) held crosswise at the fingertip, level when the hand points
-        down: arm commands then place the rod's middle where the fingertip would
-        be. While a tool is held the gripper can't take fabric. Real robots: a
+        tapered edge) held crosswise at the fingertip, level when the hand is tilted
+        forward by ROD_GRIP_TILT: arm commands then place the rod's middle where
+        the fingertip would be. While a tool is held the gripper can't take fabric. Real robots: a
         short scripted arm motion to the clip; the director allows a few seconds."""
         ...

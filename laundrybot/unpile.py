@@ -20,10 +20,10 @@ import math
 import cv2
 import numpy as np
 
-from .interfaces import ROD_SIZE
+from .interfaces import ROD_GRIP_TILT, ROD_SIZE
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
 from . import garment_check
-from .kinematics import Unreachable, arm_ik
+from .kinematics import HAND_DOWN, Unreachable, arm_ik
 from .perception import ClothDetector, ClothObservation
 from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features, probe_features
 from .spreading import PROBE_MODEL_PATH
@@ -676,6 +676,17 @@ class Unpiler(Director):
     ROD_SPEED = 0.05
     TOOL_TIME = 4.0  # taking the rod from / returning it to its clip
 
+    ROD_REACH = (0.26, 0.44)  # fingertip reach range with the rod held level, at floor height and hovering
+
+    def rod_reach(self, r: float, z: float) -> bool:
+        """Can the arm hold the rod level at reach r, both at height z and hovering above?"""
+        try:
+            for zz in (z, self.HOVER_Z):
+                arm_ik(self.g, r + 0.005, zz, HAND_DOWN + ROD_GRIP_TILT)
+            return True
+        except Unreachable:
+            return False
+
     def doubled_extent(self, v: ClothObservation, m, hm, limit: float) -> tuple[float, bool]:
         """How far back from the fold line (against m.direction) the fabric stays
         doubled, from the wrist height map; (distance, seen in the map)."""
@@ -699,16 +710,22 @@ class Unpiler(Director):
         backs away slowly: the rod catches the folded layer's edge and carries it
         back over the fold line, to where it belongs."""
         u, c = m.direction, m.crease
-        clear = self.g.base_half_length + 0.04  # base front stays this far beyond the rod's start
-        max_back = max((b for b in np.arange(0.03, 0.4, 0.01) if self.can_reach(max(self.REACH, b + 0.03 + clear))), default=0.0)
-        back, seen = self.doubled_extent(v, m, hm, max_back + 0.1)
-        entry.update(back=round(back, 3), doubled_seen=seen)
-        if back > max_back + 0.005:
-            self.log(f"{name}: the free edge of the {m.part} fold is out of the rod's reach ({back:.2f} m behind the fold)")
+        rod_z = self.ROD_LEVELS[level] * self.LAYER + self.ROD_THICK / 2
+        lead = 0.02  # put the rod down this far past the free edge
+        clear = self.g.base_half_length + 0.01  # base front stays 1 cm beyond the fold line
+        max_back = max((b for b in np.arange(0.03, 0.4, 0.01) if self.rod_reach(b + lead + clear, rod_z)), default=0.0)
+        seen_back, seen = self.doubled_extent(v, m, hm, max_back + 0.1)
+        # a flap reaches as far back as the part it should cover reaches forward; the height map
+        # can miss the far end (thin, flattened), so start at least there - for a flap on top,
+        # sliding over the single layer before meeting its edge does no harm
+        back = max(seen_back, min(m.depth, max_back))
+        entry.update(back=round(back, 3), seen_back=round(seen_back, 3), doubled_seen=seen)
+        if seen_back > max_back + 0.005:
+            self.log(f"{name}: the free edge of the {m.part} fold is out of the rod's reach ({seen_back:.2f} m behind the fold)")
             return False
-        start = c - u * (back + 0.03)
-        stand = max(self.REACH, back + 0.03 + clear)
-        length = back + 0.03 + max(back, min(m.depth, 0.35)) + 0.05  # to a little past where the flap's edge belongs
+        start = c - u * (back + lead)
+        stand = back + lead + clear
+        length = back + lead + max(back, min(m.depth, 0.35)) + 0.05  # to a little past where the flap's edge belongs
         p0 = start + u * stand
         room = max((d for d in np.linspace(0, length, 15) if self.in_bounds(p0 + u * d, 0.05)), default=-1.0)
         if room < length * 0.6:
@@ -729,12 +746,12 @@ class Unpiler(Director):
         yield from self.wait(self.TOOL_TIME)
         # reach out over the start (the base drove only roughly there), then lower slowly
         r = float(np.linalg.norm(start - self.pose(rs).xy))
-        if not self.can_reach(r):
-            r = stand
-        rod_z = self.ROD_LEVELS[level] * self.LAYER + self.ROD_THICK / 2
+        if not self.rod_reach(r, rod_z):
+            r = float(np.clip(r, self.ROD_REACH[0], self.ROD_REACH[1]))
         rs.status = "rod sweep"
-        yield from self.move_arm(rs, r, self.HOVER_Z, speed=0.15)
-        yield from self.move_arm(rs, r, rod_z, speed=0.03)
+        yield from self.move_arm(rs, rs.tip[0], self.HOVER_Z, speed=0.15)
+        yield from self.move_arm(rs, r, self.HOVER_Z, speed=0.15, tilt=ROD_GRIP_TILT)
+        yield from self.move_arm(rs, r, rod_z, speed=0.02, tilt=ROD_GRIP_TILT)
         dist = min(room, length)
         q0, yaw = self.pose(rs).xy.copy(), self.pose(rs).yaw
         T = max(3.0, dist / self.ROD_SPEED)
@@ -745,7 +762,7 @@ class Unpiler(Director):
             self._send_world_velocity(rs, vel, float(np.clip(self.KP_YAW * wrap(yaw - self.pose(rs).yaw), -1, 1)))
             yield
         self.stop(rs)
-        yield from self.move_arm(rs, rs.tip[0], self.HOVER_Z, speed=0.05)  # lift straight up, slowly
+        yield from self.move_arm(rs, rs.tip[0], self.HOVER_Z, speed=0.05, tilt=ROD_GRIP_TILT)  # lift straight up, slowly
         yield from self.move_arm(rs, *self.HOME_TIP)
         rs.driver.hold_tool(None)
         rs.status = "putting the rod back"
