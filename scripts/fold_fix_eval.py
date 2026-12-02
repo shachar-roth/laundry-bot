@@ -50,18 +50,18 @@ def main() -> int:
     with ThreadPoolExecutor(args.workers) as pool:
         results = list(pool.map(run, index))
     (args.out / "results.json").write_text(json.dumps(results, indent=1))
-    lines = ["| garment, fold | folded | start | final | sweeps (level: gain) | errors |", "|---|---|---|---|---|---|"]
+    lines = ["| garment, fold | seed | folded | start | final | sweeps (level: gain) | errors |", "|---|---|---|---|---|---|---|"]
     for r in results:
         sweeps = ", ".join(f"{s.get('level', s.get('mode'))}: {s.get('gain', 0):+.2f}" if s.get("done") else f"{s.get('mode')}: not done"
                            for s in r.get("samples", []) if s.get("strategy") == "fix")
-        lines.append(f"| {r.get('item')} {r['fold']} | {r['side']} | {r.get('start', '-')} | {r.get('final', '-')} | {sweeps or '-'} | "
+        lines.append(f"| {r.get('item')} {r['fold']} | {r.get('seed')} | {r['side']} | {r.get('start', '-')} | {r.get('final', '-')} | {sweeps or '-'} | "
                      f"{r.get('error') or ''} |")
     ok = [r for r in results if "final" in r]
     for side in ("over", "under"):
         rs = [r for r in ok if r["side"] == side]
         if rs:
             m = lambda k: sum(r[k] for r in rs) / len(rs)
-            lines.append(f"| **mean, folded {side}** | {side} | {m('start'):.3f} | {m('final'):.3f} | | |")
+            lines.append(f"| **mean, folded {side}** | | {side} | {m('start'):.3f} | {m('final'):.3f} | | |")
     (args.out / "summary.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     return 0

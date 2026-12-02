@@ -332,7 +332,7 @@ python scripts/compare_spread.py output/cloud/<the eval runs>
   (a 10 cm lift barely moves a sleeve folded beneath); learn from the probe's
   camera images rather than a few numbers.
 
-### Is it fully laid out? Checking against the flat shape (work in progress)
+### Is it fully laid out? Checking against the flat shape, and fixing it with a rod
 
 Each garment's flat shape is known (`laundrybot/garment_profiles.py`; at home
 every garment is registered once anyway, to sort by person).
@@ -346,20 +346,82 @@ the garment's hems) and names what's not covered - "left sleeve", "right leg
   simulator states its estimate of how much is laid out tracks the true
   flatness (r = 0.92, ~5 points off on average). Weak on pants whose legs lie at
   an angle (a rigid shape can't bend at the crotch): those are skipped.
-- **Turning it into an unfolding step doesn't work yet.** Three tries:
+- **Turning it into an unfolding step:** three tries with the gripper failed:
   1. Grab every layer at the fold line and pull outward: physically can't work
      (the fold can't roll past the gripper; taut after 2-3 cm every time).
-  2. Turn the page: pinch the top layer where the doubled fabric ends, carry it
-     over the fold while the other robot holds the fold line
-     (`Unpiler.turn_page`, strategy `edge-learned-fix`). In a 6-garment smoke
-     test it rarely got to run (free edge out of reach, no room) and once
-     dragged a towel into a strip (-0.25).
+  2. Turn the page: pinch the top layer where the doubled fabric ends and carry
+     it over the fold while the other robot holds the fold line. It rarely got
+     to run (free edge out of reach, no room) and once dragged a towel into a
+     strip (-0.25).
   3. Prefer the learned edge whose spread pulls toward the missing part:
      offline on 294 branch states this is *worse* (within-state rank
-     correlation with the real gain -0.09; -0.19 on the most laid-out states).
-- Next: a controlled test bed - start the sim from a flat garment with one
-  known fold (a sleeve, a corner, half a towel) and develop the unfolding move
-  there, where success is unambiguous, before trying it on messy crumples.
+     correlation with the real gain -0.09).
+
+#### The rod: a second tool for unfolding
+
+Each robot has a light flat rod (40 x 3 x 0.6 cm, a wooden slat) in a clip on
+its base, and takes it in its gripper when needed (`RobotDriver.hold_tool`).
+The rod's handle is bent 40°: the rod lies level when the hand tilts forward
+40°. With the hand pointing straight down, an SO-101 reaches only 35 cm at
+floor height. The first test run showed what goes wrong otherwise: the IK tilted
+the hand 30-45° and the rod met the cloth on its edge.
+
+**The move (`Unpiler.rod_sweep`).** For each missing part:
+1. The robot stands on the empty side of the fold, facing the garment, the rod
+   held crosswise.
+2. It lowers the rod 2 cm past the free edge, the point where the wrist height
+   map stops seeing doubled fabric.
+3. It backs away at 5 cm/s, so the rod catches the folded layer's edge and
+   carries it back over the fold line.
+
+From above the robot can't tell whether a flap lies on top or is tucked
+underneath, so it tries two rod heights:
+- **"over":** rod bottom one layer up, sliding on the lower layer, for a flap on
+  top. Tried first.
+- **"under":** rod bottom half a layer up, along the floor, for a tucked flap.
+
+It stops when the check says it's laid out (95%), when the free edge is out of
+reach (24 cm behind the fold), or after two sweeps in a row made the garment
+worse (there is no undo). In the sim the rod is a kinematic Newton body that the
+cloth collides with.
+
+**Test bed (`scripts/make_fold_states.py`, `scripts/fold_fix_eval.py`,
+cloud job `fold_fix`).** A garment laid flat with one known fold, the robots
+only check and fix it (`spread_run --strategy fix-only`). There are 5 folds:
+- shirt sleeve;
+- shirt bottom third;
+- towel corner;
+- towel top 20 cm;
+- pants both cuffs 20 cm.
+
+Each fold lies on top or is tucked under, at 2 garment rotations: 20 trials.
+Truth is the simulator's flat coverage (`output/cloud/20261202-213257-fold_fix`,
+video `output/videos/rod_fix.mp4`):
+
+| fold | on top: start -> final (2 rotations) | tucked under: start -> final |
+|---|---|---|
+| shirt sleeve | 0.86 -> 0.97, 0.89 | 0.86 -> 0.86, 0.91 |
+| shirt bottom third | 0.61 -> 0.77, **1.00** | 0.61 -> **0.97**, 0.84 |
+| towel corner | 0.92 -> **1.00**, **1.00** | 0.92 -> 0.71, 0.94 |
+| towel top 20 cm | 0.54 -> **1.00**, 0.70 | 0.54 -> 0.55, 0.42 |
+| pants cuffs | 0.74 -> 0.79, 0.84 | 0.74 -> 0.63, 0.71 |
+| **mean** | 0.73 -> **0.90**: 10/10 better, 5 fully laid out | 0.73 -> 0.76: 4 better, 4 worse |
+
+- **A flap lying on top: the rod works.** Every trial improved and half ended
+  fully laid out, often in one or two sweeps.
+- **A tucked flap: not solved.** Its free edge is hidden under the garment, so
+  the rod can't get under it, except where it lies near the garment's edge
+  (shirt bottom). The "over" sweep tried first can push the top layer and make
+  it worse.
+- Pants cuffs gain little: two narrow legs side by side, and the 40 cm rod
+  catches both.
+- Next:
+  - Tell on-top from tucked-under before sweeping. The hem of a flap on top
+    shows as a line in the wrist image; a tucked one doesn't. That is a small
+    learned classifier, trained on simulator renders where the answer is known.
+  - A different move for tucked flaps.
+  - Then the closed loop on fresh crumples (`edge-learned-fix` vs
+    `edge-learned-more`, `scripts/compare_spread.py`).
 
 ### Staying in view
 
