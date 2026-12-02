@@ -332,6 +332,35 @@ python scripts/compare_spread.py output/cloud/<the eval runs>
   (a 10 cm lift barely moves a sleeve folded beneath); learn from the probe's
   camera images rather than a few numbers.
 
+### Is it fully laid out? Checking against the flat shape (work in progress)
+
+Each garment's flat shape is known (`laundrybot/garment_profiles.py`; at home
+every garment is registered once anyway, to sort by person).
+`laundrybot/garment_check.py` fits that shape onto the ceiling camera's outline
+(every rotation and position, scored by overlap and by visible edges lying on
+the garment's hems) and names what's not covered - "left sleeve", "right leg
+(lower)", "top right corner" - with the fold line it hangs from.
+
+- **The recognition works.** On clean synthetic folds it names the right part
+  and direction every time (`tests/test_garment_check.py`); on 90 real
+  simulator states its estimate of how much is laid out tracks the true
+  flatness (r = 0.92, ~5 points off on average). Weak on pants whose legs lie at
+  an angle (a rigid shape can't bend at the crotch): those are skipped.
+- **Turning it into an unfolding step doesn't work yet.** Three tries:
+  1. Grab every layer at the fold line and pull outward: physically can't work
+     (the fold can't roll past the gripper; taut after 2-3 cm every time).
+  2. Turn the page: pinch the top layer where the doubled fabric ends, carry it
+     over the fold while the other robot holds the fold line
+     (`Unpiler.turn_page`, strategy `edge-learned-fix`). In a 6-garment smoke
+     test it rarely got to run (free edge out of reach, no room) and once
+     dragged a towel into a strip (-0.25).
+  3. Prefer the learned edge whose spread pulls toward the missing part:
+     offline on 294 branch states this is *worse* (within-state rank
+     correlation with the real gain -0.09; -0.19 on the most laid-out states).
+- Next: a controlled test bed - start the sim from a flat garment with one
+  known fold (a sleeve, a corner, half a towel) and develop the unfolding move
+  there, where success is unambiguous, before trying it on messy crumples.
+
 ### Staying in view
 
 The floor markers also mark out the robots' work area: robots never plan to
