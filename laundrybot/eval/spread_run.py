@@ -31,7 +31,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--item", required=True, choices=list(HUE_RANGES))
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--strategy", default="edge-learned", choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe"])
+    ap.add_argument("--strategy", default="edge-learned",
+                    choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe",
+                             "edge-learned-fix", "edge-learned-more"],
+                    help="-fix: then check against the flat shape and pull out what's still folded; "
+                         "-more: the same number of extra tries spent on more spreads (the control for -fix)")
     ap.add_argument("--probe-model", type=Path, default=None, help="edge-probe: probe scorer file (default: the one in the package)")
     ap.add_argument("--probe-max", type=int, default=None, help="edge-probe: edges to test per spread")
     ap.add_argument("--probe-commit", type=float, default=None, help="edge-probe: commit threshold")
@@ -78,6 +82,11 @@ def main() -> None:
                 log=lambda m: None)
     d.TENSION_SMOOTH, d.TENSION_SLOPE = 3, 150.0  # Newton cloth (see run_unpile_demo.py)
     d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
+    if args.strategy.endswith("-fix"):
+        d.SPREAD_STRATEGY, d.FIX_FOLDS = args.strategy[:-4], True
+    elif args.strategy.endswith("-more"):  # as many extra attempts as -fix may take, and as much patience
+        d.SPREAD_STRATEGY = args.strategy[:-5]
+        d.MAX_SPREADS, d.NO_GAIN_PATIENCE = args.spreads + d.FIX_MAX, d.NO_GAIN_PATIENCE + d.FIX_MAX
     d.rng = np.random.default_rng(1000 + args.seed * 7 + len(args.item))
     d.FORCE_PICK = args.force_pick
     if args.probe_model is not None:
@@ -141,7 +150,8 @@ def main() -> None:
     spent = dict(physics=0.0, render=0.0, perceive=0.0, brain=0.0)  # wall seconds, to see what limits a run
     video, next_frame = None, 0.0
     VIDEO_EVERY = 0.5  # sim seconds per frame; played at 30 fps = 15x real time
-    LABEL = {"edge": "hand rule", "edge-learned": "learned pick", "edge-probe": "test then commit"}.get(args.strategy, args.strategy)
+    LABEL = {"edge": "hand rule", "edge-learned": "learned pick", "edge-probe": "test then commit",
+             "edge-learned-fix": "learned + fix folds", "edge-learned-more": "learned + more spreads"}.get(args.strategy, args.strategy)
 
     def video_frame(frame):
         img = cv2.resize(draw_overlay(d, frame)[:, :, ::-1], (960, 720), interpolation=cv2.INTER_AREA)
@@ -201,6 +211,8 @@ def main() -> None:
         "wall_breakdown": {k: round(v, 1) for k, v in spent.items()},
         "wrist_corrections_cm": [round(100 * x, 1) for x in d.wrist_corrections],
         "samples": d.spread_log,
+        "checks": [{"coverage": round(c.coverage, 3), "fit": round(c.fit, 3), "hem_match": round(c.hem_match, 3),
+                    "missing": [[m.part, round(m.area, 4)] for m in c.missing]} for _, c in d.checks],
         "events": [f"{tt:6.1f}s {m}" for tt, m in d.events],
     }
     (args.out / f"{tag}.json").write_text(json.dumps(res, indent=1))

@@ -36,6 +36,13 @@ def draw_overlay(director: Director, image: np.ndarray) -> np.ndarray:
         cv2.polylines(img, [pts], True, GREEN, 2, cv2.LINE_AA)
         for i, p in enumerate(cam.world_to_pixel(c.corners).astype(int)):
             cv2.circle(img, tuple(p), 9, RED, -1, cv2.LINE_AA)
+    chk = getattr(director, "garment_check", None)
+    if chk is not None:  # the flat shape fitted onto it (white) and what's still folded (red)
+        cv2.polylines(img, [cam.world_to_pixel(chk.template).astype(np.int32)], True, WHITE, 2, cv2.LINE_AA)
+        for m in chk.missing[:3]:
+            c = cam.world_to_pixel(np.atleast_2d(m.centre))[0].astype(int)
+            cv2.circle(img, tuple(c), 10, RED, -1, cv2.LINE_AA)
+            _text(img, m.part, (c[0] + 12, c[1] + 6), 0.6, RED)
     if director.fold_line is not None:
         a, b = cam.world_to_pixel(np.array(director.fold_line))
         n = 14

@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
+from . import garment_check
 from .kinematics import Unreachable, arm_ik
 from .perception import ClothDetector, ClothObservation
 from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features, probe_features
@@ -47,6 +48,13 @@ class Unpiler(Director):
     # also "edge-learned" (wrist survey + learned ridge scorer, slightly ahead in sim: README), "edge-net" (CNN)
     # and "edge-explore" (data collection)
     EXPLORE = 0.5  # edge-explore: chance of a random candidate instead of the hand-written pick
+    # after spreading: compare with the garment's flat shape and pull out what is still folded (garment_check.py)
+    FIX_FOLDS = False
+    FIX_MAX = 4  # fix attempts per garment
+    FIX_MIN_AREA = 0.01  # m^2 of the flat shape missing before it's worth a try
+    FIX_DONE = 0.95  # stop when this much of the flat shape is laid out
+    FIX_MIN_FIT = 0.85  # don't trust a fit leaving more of the visible fabric outside the flat shape
+    FIX_PIN_DEPTH = 0.12  # anchor grabs at most this far inside the outline (so its base stays off the fabric)
     EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
     EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
     EDGE_STRAIGHTEN = 0.25  # max pull along the edge to straighten it
@@ -66,6 +74,8 @@ class Unpiler(Director):
         self.on_spread = None  # optional callback(name) after every spread attempt (evaluation)
         self.spread_log: list[dict] = []  # one entry per edge spread: strategy, features of the chosen edge...
         self.height_maps: list = []  # (name, HeightMap) from wrist surveys
+        self.garment_check = None  # latest flat-shape check (for drawing)
+        self.checks: list = []  # every flat-shape check: (name, GarmentCheck)
         self.scorer: EdgeScorer | None = None
         self.edge_net: EdgeNet | None = None
         self.probe_scorer: EdgeScorer | None = None
@@ -609,6 +619,111 @@ class Unpiler(Director):
                 best, stale = area, 0
             if stale >= self.NO_GAIN_PATIENCE or i + 1 - misses >= self.MAX_SPREADS:
                 break
+        if self.FIX_FOLDS:
+            yield from self.fix_folds(name)
+
+    # -------------------------------------------------- what's still folded
+    def fix_folds(self, name: str) -> Task:
+        """Compare the garment with its flat shape; pull out the parts still folded.
+
+        Two ways to pull a missing part out, tried in this order until one helps:
+        "fold": grab every layer at the fold line next to the gap and pull it
+        outward (a sleeve or corner folded over or under); "top": pinch only the
+        top layer where the fabric is doubled up near the gap and slide it over
+        (a leg lying on the other leg). Either way the other robot holds the
+        body down on the far side."""
+        tried: list[tuple[np.ndarray, str]] = []
+        for attempt in range(self.FIX_MAX):
+            views = yield from self.observe_items()
+            if name not in views:
+                return
+            v = self.focus(name)
+            self.phase = f"{name}: checking against its flat shape"
+            chk = garment_check.check(name, v.piece_outlines or [v.outline])
+            self.garment_check = chk
+            self.checks.append((name, chk))
+            self.log(chk.summary())
+            if chk.coverage >= self.FIX_DONE:
+                return
+            if chk.fit < self.FIX_MIN_FIT:
+                self.log(f"{name}: doesn't match its flat shape well enough ({chk.fit:.0%} inside) to say what's folded")
+                return
+            todo = [(m, mode) for m in chk.missing if m.area >= self.FIX_MIN_AREA for mode in ("fold", "top")
+                    if not any(md == mode and np.linalg.norm(c - m.crease) < 0.08 for c, md in tried)]
+            if not todo:
+                return
+            m, mode = todo[0]
+            tried.append((m.crease, mode))
+            hm = (yield from self.survey(name, v)) if mode == "top" else None
+            area0 = v.area
+            entry = {"strategy": "fix", "mode": mode, "part": m.part, "est_coverage": round(chk.coverage, 3),
+                     "fit": round(chk.fit, 3), "missing_m2": round(m.area, 4), "attempt": attempt + 1}
+            done = yield from self.unfold_part(name, v, m, mode, hm)
+            entry["done"] = bool(done)
+            self.spread_log.append(entry)
+            views = yield from self.observe_items()
+            if self.on_spread:
+                self.on_spread(name)
+            area = views[name].area if name in views else 0.0
+            self.history[name].append(area)
+            self.log(f"{name}: {mode} pull on the {m.part}: visible area {area0:.3f} -> {area:.3f} m^2")
+        self.garment_check = None
+
+    def unfold_part(self, name: str, v: ClothObservation, m, mode: str, hm=None) -> Task:
+        """Anchor holds the body far from the fold; puller grabs near the fold and backs away along m.direction."""
+        poly = v.outline.astype(np.float32).reshape(-1, 1, 2)
+        depth_in = lambda p: cv2.pointPolygonTest(poly, (float(p[0]), float(p[1])), True)  # + inside, metres
+        if mode == "fold":
+            target = m.crease - m.direction * 0.025  # just inside the fold
+        else:
+            if hm is None or v.inner_points is None:
+                return False
+            pts = v.inner_points[np.linalg.norm(v.inner_points - m.crease, axis=1) < 0.18]
+            pts = pts[[0.02 <= depth_in(p) <= self.FIX_PIN_DEPTH for p in pts]] if len(pts) else pts
+            if not len(pts):
+                return False
+            ex = hm.sample(pts)
+            if not np.isfinite(ex).any() or np.nanmax(ex) < 0.006:  # nothing doubled up near the gap
+                self.log(f"{name}: no doubled-up fabric next to the {m.part}")
+                return False
+            target = pts[int(np.nanargmax(ex))]
+        cands = [p for p in (v.inner_points if v.inner_points is not None else []) if 0.03 <= depth_in(p) <= self.FIX_PIN_DEPTH]
+        if not cands:
+            return False
+        cands = np.array(cands)
+        pin = cands[int(np.argmax(-(cands - target) @ m.direction + 0.5 * np.linalg.norm(cands - target, axis=1)))]
+        if np.linalg.norm(pin - target) < 0.15:
+            return False
+        q = v.outline[int(np.argmin(np.linalg.norm(v.outline - pin, axis=1)))]
+        out = (q - pin) / max(float(np.linalg.norm(q - pin)), 1e-6)
+        pin_stage = pin + out * self.REACH
+        pull_stage = target + m.direction * self.REACH
+        room = max((d for d in np.linspace(0, m.depth + 0.1, 15) if self.in_bounds(pull_stage + m.direction * d, 0.05)), default=0.0)
+        if room < 0.05 or not self.in_bounds(pin_stage, 0.05) or np.linalg.norm(pin_stage - pull_stage) < 2 * self.g.footprint_radius:
+            return False
+        robots = self.robots[:2]
+        if np.linalg.norm(self.pose(robots[0]).xy - pull_stage) > np.linalg.norm(self.pose(robots[1]).xy - pull_stage):
+            robots = robots[::-1]
+        puller, anchor = robots
+        self.phase = f"{name}: pulling out the {m.part} ({mode})"
+        self.keypoints = {"pin": pin, "grab": target}
+        self.fold_line = (target, target + m.direction * m.depth)
+        face = lambda stage, p: Pose2D(stage[0], stage[1], math.atan2(*(p - stage)[::-1]))
+        yield from self.drive_all([(puller, face(pull_stage, target)), (anchor, face(pin_stage, pin))])
+        ok = yield from parallel(self.pick(puller, target, inset=0.0, touch=(mode == "top"), refine="inside", detector=self.detectors[name]),
+                                 self.pick(anchor, pin, inset=0.0, touch=True, refine="inside", detector=self.detectors[name]))
+        if not all(ok):
+            self.log(f"{name}: fix grasp failed {ok}")
+            yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+            self.fold_line, self.keypoints = None, {}
+            return False
+        yield from parallel(self.move_arm(anchor, anchor.tip[0], self.PLACE_Z, speed=0.15),
+                            self.move_arm(puller, puller.tip[0], 0.04, speed=0.15))
+        yield from self.pull_taut(name, puller, anchor, m.direction, min(room, m.depth + 0.08))
+        yield from self.move_arm(puller, puller.tip[0], self.PLACE_Z, speed=0.1)
+        yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+        self.fold_line, self.keypoints = None, {}
+        return True
 
     # -------------------------------------------------------------- top level
     def unpile(self) -> Task:

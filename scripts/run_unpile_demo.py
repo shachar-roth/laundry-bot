@@ -47,6 +47,7 @@ def main() -> int:
     ap.add_argument("--max-time", type=float, default=600.0, help="simulated seconds")
     ap.add_argument("--out", type=Path, default=ROOT / "output")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--fix-folds", action="store_true", help="after spreading, check each garment against its flat shape and pull out folds")
     ap.add_argument("--physics", choices=["mujoco", "newton"], default="mujoco",
                     help="newton: cloth on the GPU with real garment-on-garment contact (hybrid simulator)")
     args = ap.parse_args()
@@ -79,6 +80,7 @@ def main() -> int:
 
     camera = SimCamera(world)
     director = Unpiler(camera.K, spec.floor_markers, world.robots, spec.geometry, HUE_RANGES, SPOTS)
+    director.FIX_FOLDS = args.fix_folds
     if args.physics == "newton":
         # Newton cloth is realistically stiff, and the pull estimate is not a
         # calibrated force: judge tautness by how steeply it climbs as the robot
