@@ -7,10 +7,13 @@ laid out its outline runs along the flat shape's own outline (hems); where it
 doesn't, it ends at a fold. The parts of the flat shape left uncovered are what
 is still folded (under or on top), each next to the fold line it hangs from.
 
-The fix for a missing part (Unpiler.unfold_part): one robot holds the body down
-far from the fold, the other grabs the fold line and pulls it out toward the
-missing part - like opening a book - until the anchor feels the fabric go taut.
-Pulling the fold itself works whether the flap lies on top or underneath.
+The fix for a missing part (Unpiler.unfold_part) is turning a page: one robot
+holds the fold line (the spine) down, the other pinches only the top layer near
+where the doubled fabric ends (its free edge, from the wrist height map) and
+carries it over the fold to the other side. That lays the garment flat whether
+the flap was folded on top or tucked under. (Grabbing every layer at the fold
+and pulling, the first version, can't work: the fold can't roll past the
+gripper, so the pull only stretches the fabric.)
 
 Pure geometry on a 1 cm grid; a learned model (trained on simulator renders,
 where every pixel's garment part is known) could replace the fit later.
@@ -37,6 +40,7 @@ class MissingPart:
     crease: np.ndarray  # world xy: the fold line point to grab (on the visible outline)
     direction: np.ndarray  # unit vector: pull the fold this way
     depth: float  # how far the missing area reaches from the crease along direction (m)
+    crease_ends: tuple = ()  # the two ends of the fold line (world xy)
 
 
 @dataclass
@@ -130,7 +134,9 @@ def check(item: str, visible: list[np.ndarray], step_deg: float = 4.0, min_missi
         d = centre - crease
         direction = d / max(float(np.linalg.norm(d)), 1e-6)
         depth = float(np.max((xy - crease) @ direction))
+        side = np.array([-direction[1], direction[0]])
+        ends = (touch[int(np.argmin(touch @ side))], touch[int(np.argmax(touch @ side))])
         local = (centre - origin) @ _rot(yaw)  # into the flat garment's own frame
-        missing.append(MissingPart(part_of(item, local)[0], area, centre, crease, direction, depth))
+        missing.append(MissingPart(part_of(item, local)[0], area, centre, crease, direction, depth, ends))
     missing.sort(key=lambda m: -m.area)
     return GarmentCheck(item, coverage, fit, hem, origin, float(yaw), template, missing)
