@@ -54,6 +54,7 @@ class Unpiler(Director):
     FIX_MAX = 6  # fix attempts (rod sweeps) per garment
     FIX_MIN_AREA = 0.01  # m^2 of the flat shape missing before it's worth a try
     FIX_DONE = 0.95  # stop when this much of the flat shape is laid out
+    FIX_STOP_WORSE = 2  # stop after this many sweeps in a row that lowered the estimated coverage
     FIX_MIN_FIT = 0.85  # don't trust a fit leaving more of the visible fabric outside the flat shape
     EDGE_LIFT = 0.10  # fingertip height while unrolling by an edge
     EDGE_DRAG = 0.35  # how far both robots back off, drawing the fabric out flat
@@ -630,6 +631,7 @@ class Unpiler(Director):
         that didn't lay it out, one along the floor (for a flap tucked under):
         from above the robot can't tell which it is."""
         tried: list[tuple[np.ndarray, str]] = []
+        last, worse = None, 0  # no undo, so: stop when sweeps keep making it worse
         for attempt in range(self.FIX_MAX):
             views = yield from self.observe_items()
             if name not in views:
@@ -641,6 +643,11 @@ class Unpiler(Director):
             self.checks.append((name, chk))
             self.log(chk.summary())
             if chk.coverage >= self.FIX_DONE:
+                return
+            worse = worse + 1 if last is not None and chk.coverage < last - 0.01 else 0
+            last = chk.coverage
+            if worse >= self.FIX_STOP_WORSE:
+                self.log(f"{name}: the last {worse} sweeps made it worse - leaving it")
                 return
             if chk.fit < self.FIX_MIN_FIT:
                 self.log(f"{name}: doesn't match its flat shape well enough ({chk.fit:.0%} inside) to say what's folded")
