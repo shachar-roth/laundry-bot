@@ -215,6 +215,10 @@ class SimRobot:
     def holding(self) -> bool:
         return bool(self.world.data.eq_active[self._eq_ids].any())
 
+    def hold_tool(self, tool: str | None) -> None:
+        if tool:
+            raise NotImplementedError("tools need the hybrid (Newton cloth) simulator")
+
     WRIST_RES = (480, 640)  # (W, H), as LeRobot's LeKiwi config
     FRONT_RES = (640, 480)
 

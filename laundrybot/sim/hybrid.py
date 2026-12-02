@@ -19,8 +19,39 @@ from .world import SimRobot, SimWorld
 class HybridRobot(SimRobot):
     """A robot whose gripper holds Newton cloth instead of MuJoCo cloth."""
 
+    tool: str | None = None
+    _tool_prev = None
+
+    def hold_tool(self, tool: str | None) -> None:
+        """Take the rod from its clip (instant here; the director waits as for a real
+        robot) or put it back. The cloth sim gets a rod body that follows the fingertip."""
+        if tool not in (None, "rod"):
+            raise ValueError(f"unknown tool {tool!r}")
+        if tool and self._closed:
+            self.set_gripper(False)
+        self.tool, self._tool_prev = tool, None
+        m = self.world.model
+        rod = m.geom(f"{self.name}_rod").id
+        m.geom_rgba[rod, 3] = 1.0 if tool else 0.0
+        m.geom_rgba[self._tip_geom, 3] = 0.0 if tool else 1.0
+        if tool:
+            self._place_tool()
+        else:
+            self.world.cloth.park_tool(self.name)
+
+    def _place_tool(self) -> None:
+        d = self.world.data
+        pos = d.xpos[self._tip_body].copy()
+        w, x, y, z = d.xquat[self._tip_body]
+        dt = self.world.cloth.frame_dt
+        vel = (0.0, 0.0, 0.0) if self._tool_prev is None else tuple((pos - self._tool_prev) / dt)
+        self._tool_prev = pos
+        self.world.cloth.set_tool_pose(self.name, pos, (x, y, z, w), vel)
+
     def set_gripper(self, closed: bool, depth: float | None = None) -> None:
         cloth = self.world.cloth
+        if closed and self.tool:
+            return  # the hand is busy with the tool
         if closed and not self._closed:
             idx, tip, verts = self._pinch_selection(depth)
             self._grip_offsets = verts[idx] - tip  # keep each point where it was relative to the tip
@@ -37,6 +68,8 @@ class HybridRobot(SimRobot):
         return self.world.cloth.tension(self.name)
 
     def _follow_tip(self) -> None:
+        if self.tool:
+            self._place_tool()
         if self.name in self.world.cloth.holds:
             tip = self.world.data.xpos[self._tip_body]
             self.world.cloth.move(self.name, tip + self._grip_offsets)

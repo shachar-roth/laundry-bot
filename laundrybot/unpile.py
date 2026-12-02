@@ -20,6 +20,7 @@ import math
 import cv2
 import numpy as np
 
+from .interfaces import ROD_SIZE
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
 from . import garment_check
 from .kinematics import Unreachable, arm_ik
@@ -50,7 +51,7 @@ class Unpiler(Director):
     EXPLORE = 0.5  # edge-explore: chance of a random candidate instead of the hand-written pick
     # after spreading: compare with the garment's flat shape and pull out what is still folded (garment_check.py)
     FIX_FOLDS = False
-    FIX_MAX = 4  # fix attempts per garment
+    FIX_MAX = 6  # fix attempts (rod sweeps) per garment
     FIX_MIN_AREA = 0.01  # m^2 of the flat shape missing before it's worth a try
     FIX_DONE = 0.95  # stop when this much of the flat shape is laid out
     FIX_MIN_FIT = 0.85  # don't trust a fit leaving more of the visible fabric outside the flat shape
@@ -623,10 +624,12 @@ class Unpiler(Director):
 
     # -------------------------------------------------- what's still folded
     def fix_folds(self, name: str) -> Task:
-        """Compare the garment with its flat shape; turn over the parts still folded
-        (see garment_check.py). One page turn per check, the biggest missing part
-        first; a part whose turn didn't help isn't tried again."""
-        tried: list[np.ndarray] = []
+        """Compare the garment with its flat shape; smooth out the parts still folded
+        (see garment_check.py) with the rod. The biggest missing part first; each
+        fold gets a sweep over the lower layer (for a flap lying on top) and, if
+        that didn't lay it out, one along the floor (for a flap tucked under):
+        from above the robot can't tell which it is."""
+        tried: list[tuple[np.ndarray, str]] = []
         for attempt in range(self.FIX_MAX):
             views = yield from self.observe_items()
             if name not in views:
@@ -642,16 +645,20 @@ class Unpiler(Director):
             if chk.fit < self.FIX_MIN_FIT:
                 self.log(f"{name}: doesn't match its flat shape well enough ({chk.fit:.0%} inside) to say what's folded")
                 return
-            todo = [m for m in chk.missing if m.area >= self.FIX_MIN_AREA and not any(np.linalg.norm(c - m.crease) < 0.08 for c in tried)]
+            todo = []
+            for m in chk.missing:
+                done = [lv for c, lv in tried if np.linalg.norm(c - m.crease) < 0.08]
+                if m.area >= self.FIX_MIN_AREA and len(done) < len(self.ROD_LEVELS):
+                    todo.append((m, list(self.ROD_LEVELS)[len(done)]))
             if not todo:
                 return
-            m = todo[0]
-            tried.append(m.crease)
+            m, level = todo[0]
+            tried.append((m.crease, level))
             hm = yield from self.survey(name, v)
             area0 = v.area
-            entry = {"strategy": "fix", "mode": "page", "part": m.part, "est_coverage": round(chk.coverage, 3),
+            entry = {"strategy": "fix", "mode": f"rod-{level}", "part": m.part, "est_coverage": round(chk.coverage, 3),
                      "fit": round(chk.fit, 3), "missing_m2": round(m.area, 4), "depth": round(m.depth, 3), "attempt": attempt + 1}
-            done = yield from self.turn_page(name, self.focus(name), m, hm, entry)
+            done = yield from self.rod_sweep(name, self.focus(name), m, hm, level, entry)
             entry["done"] = bool(done)
             self.spread_log.append(entry)
             views = yield from self.observe_items()
@@ -659,85 +666,92 @@ class Unpiler(Director):
                 self.on_spread(name)
             area = views[name].area if name in views else 0.0
             self.history[name].append(area)
-            self.log(f"{name}: page turn on the {m.part}: visible area {area0:.3f} -> {area:.3f} m^2")
+            self.log(f"{name}: rod sweep ({level}) on the {m.part}: visible area {area0:.3f} -> {area:.3f} m^2")
 
-    PAGE_LIFT = 0.12  # carry the turned layer this high over the fold
-    PAGE_SPEED = 0.06
+    # rod bottom above the floor, in fabric layers: "over" slides on the lower layer, under a
+    # flap folded on top; "under" slides along the floor, under a flap tucked beneath
+    ROD_LEVELS = {"over": 1.0, "under": 0.5}
+    ROD_THICK = ROD_SIZE[2]
+    LAYER = 0.008  # one layer of fabric (the wrist height map's step at a fold)
+    ROD_SPEED = 0.05
+    TOOL_TIME = 4.0  # taking the rod from / returning it to its clip
 
-    def turn_page(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
-        """Pinch the top layer where the doubled fabric ends and carry it over the fold.
-
-        The carrier stands beyond the fold on the empty side, reaches back over the
-        fold to the free edge, lifts and reverses by twice that distance; the
-        anchor holds one end of the fold line down meanwhile."""
+    def doubled_extent(self, v: ClothObservation, m, hm, limit: float) -> tuple[float, bool]:
+        """How far back from the fold line (against m.direction) the fabric stays
+        doubled, from the wrist height map; (distance, seen in the map)."""
         poly = v.outline.astype(np.float32).reshape(-1, 1, 2)
         inside = lambda p: cv2.pointPolygonTest(poly, (float(p[0]), float(p[1])), True)  # + inside, metres
-        u, c = m.direction, m.crease
-        # the free edge: how far back from the fold the fabric stays doubled (wrist height map), within reach
-        clear = self.g.base_half_length + 0.05  # base front stays this far beyond the fold line
-        max_back = max((b for b in np.arange(0.03, 0.4, 0.01) if self.can_reach(max(self.REACH, b + clear))), default=0.0)
-        far = max(0.04, min(m.depth, max_back))
+        far = max(0.04, min(m.depth, limit))
         s = np.arange(0.03, far + 1e-9, 0.01)
-        line = c[None] - np.outer(s, u)
+        line = m.crease[None] - np.outer(s, m.direction)
         ex = hm.sample(line) if hm is not None else np.full(len(s), np.nan)
         thick = np.isfinite(ex) & (ex > 0.005) & np.array([inside(p) > 0.01 for p in line])
         if thick.any():
-            k = int(np.max(np.nonzero(thick)[0]))
-            back = float(s[k]) - 0.02
-        else:
-            back = min(m.depth, far) - 0.02
-        back = max(back, 0.03)
-        entry.update(back=round(back, 3), doubled_seen=bool(thick.any()))
-        target = c - u * back
-        carry = 2 * back + 0.03
-        stand = max(self.REACH, back + clear)
-        if not self.can_reach(stand):
-            self.log(f"{name}: the free edge of the {m.part} fold is out of reach ({back:.2f} m behind the fold)")
+            return float(s[int(np.max(np.nonzero(thick)[0]))]), True
+        return float(min(m.depth, far)), False
+
+    def rod_sweep(self, name: str, v: ClothObservation, m, hm, level: str, entry: dict) -> Task:
+        """Lay a fold out flat with the rod.
+
+        The robot stands on the empty side of the fold, facing the garment, the rod
+        held crosswise. It puts the rod down just past where the doubled fabric
+        ends (its free edge), at the height of the layer to slide under, and
+        backs away slowly: the rod catches the folded layer's edge and carries it
+        back over the fold line, to where it belongs."""
+        u, c = m.direction, m.crease
+        clear = self.g.base_half_length + 0.04  # base front stays this far beyond the rod's start
+        max_back = max((b for b in np.arange(0.03, 0.4, 0.01) if self.can_reach(max(self.REACH, b + 0.03 + clear))), default=0.0)
+        back, seen = self.doubled_extent(v, m, hm, max_back + 0.1)
+        entry.update(back=round(back, 3), doubled_seen=seen)
+        if back > max_back + 0.005:
+            self.log(f"{name}: the free edge of the {m.part} fold is out of the rod's reach ({back:.2f} m behind the fold)")
             return False
-        pull_stage = target + u * stand
-        room = max((d for d in np.linspace(0, carry, 15) if self.in_bounds(pull_stage + u * d, 0.05)), default=0.0)
-        # anchor: one end of the fold line, a little inside
-        ends = [e for e in m.crease_ends if np.linalg.norm(e - c) > 0.06] or [c]
-        pin = max(ends, key=lambda e: np.linalg.norm(e - target)) - u * 0.03
-        q = v.outline[int(np.argmin(np.linalg.norm(v.outline - pin, axis=1)))]
-        out = q - pin
-        out = out / np.linalg.norm(out) if np.linalg.norm(out) > 0.01 else np.array([-u[1], u[0]]) * np.sign(float((pin - c) @ np.array([-u[1], u[0]])) or 1.0)
-        pin_stage = pin + out * self.REACH
-        if room < carry * 0.6 or not self.in_bounds(pin_stage, 0.05) or np.linalg.norm(pin_stage - pull_stage) < 2 * self.g.footprint_radius:
-            self.log(f"{name}: no room to turn over the {m.part}")
+        start = c - u * (back + 0.03)
+        stand = max(self.REACH, back + 0.03 + clear)
+        length = back + 0.03 + max(back, min(m.depth, 0.35)) + 0.05  # to a little past where the flap's edge belongs
+        p0 = start + u * stand
+        room = max((d for d in np.linspace(0, length, 15) if self.in_bounds(p0 + u * d, 0.05)), default=-1.0)
+        if room < length * 0.6:
+            self.log(f"{name}: no room to sweep the {m.part} fold")
             return False
-        robots = self.robots[:2]
-        if np.linalg.norm(self.pose(robots[0]).xy - pull_stage) > np.linalg.norm(self.pose(robots[1]).xy - pull_stage):
-            robots = robots[::-1]
-        carrier, anchor = robots
-        self.phase = f"{name}: turning over the {m.part}"
-        self.keypoints = {"spine": pin, "page": target}
-        self.fold_line = (target, target + u * carry)
-        face = lambda stage, p: Pose2D(stage[0], stage[1], math.atan2(*(p - stage)[::-1]))
-        yield from self.drive_all([(carrier, face(pull_stage, target)), (anchor, face(pin_stage, pin))])
-        ok = yield from parallel(self.pick(carrier, target, inset=0.0, touch=True, refine="inside", detector=self.detectors[name]),
-                                 self.pick(anchor, pin, inset=0.0, touch=False, refine="inside", detector=self.detectors[name]))
-        if not all(ok):
-            self.log(f"{name}: page grasp failed {ok}")
-            yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+        rs = min(self.robots[:2], key=lambda r: np.linalg.norm(self.pose(r).xy - p0))
+        self.phase = f"{name}: smoothing the {m.part} with the rod ({level} the lower layer)"
+        self.fold_line = (start, start + u * length)
+        self.keypoints = {"rod": start}
+        yield from self.drive_all([(rs, Pose2D(float(p0[0]), float(p0[1]), math.atan2(-u[1], -u[0])))])
+        try:
+            rs.driver.hold_tool("rod")
+        except NotImplementedError:
+            self.log("this robot has no rod")
             self.fold_line, self.keypoints = None, {}
             return False
-        carrier.status, anchor.status = "turning the page", "holding the fold"
-        yield from parallel(self.move_arm(anchor, anchor.tip[0], self.PLACE_Z, speed=0.15),
-                            self.move_arm(carrier, carrier.tip[0], self.PAGE_LIFT, speed=0.15))
-        dist = min(room, carry)
-        p0, yaw = self.pose(carrier).xy.copy(), self.pose(carrier).yaw
-        T = max(3.0, dist / self.PAGE_SPEED)
+        rs.status = "taking the rod"
+        yield from self.wait(self.TOOL_TIME)
+        # reach out over the start (the base drove only roughly there), then lower slowly
+        r = float(np.linalg.norm(start - self.pose(rs).xy))
+        if not self.can_reach(r):
+            r = stand
+        rod_z = self.ROD_LEVELS[level] * self.LAYER + self.ROD_THICK / 2
+        rs.status = "rod sweep"
+        yield from self.move_arm(rs, r, self.HOVER_Z, speed=0.15)
+        yield from self.move_arm(rs, r, rod_z, speed=0.03)
+        dist = min(room, length)
+        q0, yaw = self.pose(rs).xy.copy(), self.pose(rs).yaw
+        T = max(3.0, dist / self.ROD_SPEED)
         steps = int(T / CTRL_DT)
         for k in range(1, steps + 1):
             sk, ds = min_jerk(k / steps)
-            vel = u * dist * ds / T + (p0 + u * dist * sk - self.pose(carrier).xy) * self.KP_POS
-            self._send_world_velocity(carrier, vel, float(np.clip(self.KP_YAW * wrap(yaw - self.pose(carrier).yaw), -1, 1)))
-            self.stop(anchor)
+            vel = u * dist * ds / T + (q0 + u * dist * sk - self.pose(rs).xy) * self.KP_POS
+            self._send_world_velocity(rs, vel, float(np.clip(self.KP_YAW * wrap(yaw - self.pose(rs).yaw), -1, 1)))
             yield
-        self.stop(carrier)
-        yield from self.move_arm(carrier, carrier.tip[0], self.PLACE_Z, speed=0.1)
-        yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+        self.stop(rs)
+        yield from self.move_arm(rs, rs.tip[0], self.HOVER_Z, speed=0.05)  # lift straight up, slowly
+        yield from self.move_arm(rs, *self.HOME_TIP)
+        rs.driver.hold_tool(None)
+        rs.status = "putting the rod back"
+        yield from self.wait(self.TOOL_TIME)
+        rs.status = "idle"
+        entry.update(swept=round(dist, 3), level=level)
         self.fold_line, self.keypoints = None, {}
         return True
 

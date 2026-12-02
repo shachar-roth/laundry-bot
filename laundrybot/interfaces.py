@@ -11,6 +11,10 @@ from typing import Protocol
 
 import numpy as np
 
+# The rod tool (RobotDriver.hold_tool("rod")): length across the hand, width along it,
+# thickness, in metres. Held level, its middle where the fingertip would be.
+ROD_SIZE = (0.40, 0.03, 0.006)
+
 
 class Camera(Protocol):
     #: 3x3 pinhole intrinsics. For a real camera, measure once with a
@@ -76,4 +80,13 @@ class RobotDriver(Protocol):
     def holding(self) -> bool:
         """True if the gripper closed on something (real grippers sense this
         from the jaw opening / motor current)."""
+        ...
+
+    def hold_tool(self, tool: str | None) -> None:
+        """Optional. Take a tool from its clip on the base, or put it back (None).
+        "rod": a light flat rod (ROD_SIZE: 40 x 3 x 0.6 cm, e.g. a wooden slat with a
+        tapered edge) held crosswise at the fingertip, level when the hand points
+        down: arm commands then place the rod's middle where the fingertip would
+        be. While a tool is held the gripper can't take fabric. Real robots: a
+        short scripted arm motion to the clip; the director allows a few seconds."""
         ...

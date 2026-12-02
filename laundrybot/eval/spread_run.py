@@ -33,9 +33,10 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--strategy", default="edge-learned",
                     choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe",
-                             "edge-learned-fix", "edge-learned-more"],
+                             "edge-learned-fix", "edge-learned-more", "fix-only"],
                     help="-fix: then check against the flat shape and pull out what's still folded; "
-                         "-more: the same number of extra tries spent on more spreads (the control for -fix)")
+                         "-more: the same number of extra tries spent on more spreads (the control for -fix); "
+                         "fix-only: no spreading, only the fold fixes (for start states with known folds)")
     ap.add_argument("--probe-model", type=Path, default=None, help="edge-probe: probe scorer file (default: the one in the package)")
     ap.add_argument("--probe-max", type=int, default=None, help="edge-probe: edges to test per spread")
     ap.add_argument("--probe-commit", type=float, default=None, help="edge-probe: commit threshold")
@@ -84,6 +85,8 @@ def main() -> None:
     d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
     if args.strategy.endswith("-fix"):
         d.SPREAD_STRATEGY, d.FIX_FOLDS = args.strategy[:-4], True
+    elif args.strategy == "fix-only":
+        d.SPREAD_STRATEGY, d.FIX_FOLDS = "edge-learned", True
     elif args.strategy.endswith("-more"):  # as many extra attempts as -fix may take, and as much patience
         d.SPREAD_STRATEGY = args.strategy[:-5]
         d.MAX_SPREADS, d.NO_GAIN_PATIENCE = args.spreads + d.FIX_MAX, d.NO_GAIN_PATIENCE + d.FIX_MAX
@@ -142,7 +145,10 @@ def main() -> None:
     def task():
         yield from d._start()
         d.history[args.item] = []
-        yield from d.flatten(args.item)
+        if args.strategy == "fix-only":
+            yield from d.fix_folds(args.item)
+        else:
+            yield from d.flatten(args.item)
 
     t, wall0, error = task(), time.time(), None
     before = None
@@ -151,7 +157,8 @@ def main() -> None:
     video, next_frame = None, 0.0
     VIDEO_EVERY = 0.5  # sim seconds per frame; played at 30 fps = 15x real time
     LABEL = {"edge": "hand rule", "edge-learned": "learned pick", "edge-probe": "test then commit",
-             "edge-learned-fix": "learned + fix folds", "edge-learned-more": "learned + more spreads"}.get(args.strategy, args.strategy)
+             "edge-learned-fix": "learned + fix folds", "edge-learned-more": "learned + more spreads",
+             "fix-only": "rod fix"}.get(args.strategy, args.strategy)
 
     def video_frame(frame):
         img = cv2.resize(draw_overlay(d, frame)[:, :, ::-1], (960, 720), interpolation=cv2.INTER_AREA)

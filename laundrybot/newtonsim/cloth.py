@@ -21,11 +21,24 @@ from .pile import DEFAULT_CONTACT_KE, DEFAULT_MATERIAL, DENSITY, Material
 class NewtonCloth:
     def __init__(self, rest: list[np.ndarray], tris: list[np.ndarray], device: str, material: Material = DEFAULT_MATERIAL,
                  friction: float = 0.8, contact_ke: float = DEFAULT_CONTACT_KE, fps: float = 50.0, substeps: int = 10,
-                 radius: float = 0.004, names: list[str] | None = None):
+                 radius: float = 0.004, names: list[str] | None = None, tool_slots: int = 4,
+                 rod_half: tuple = (0.015, 0.2, 0.003), rod_mu: float = 0.4):
         assert substeps % 2 == 0  # even, so the state buffers end up where they started
         wp.config.cuda_output = "cubin"
         builder = newton.ModelBuilder()
         builder.add_ground_plane()
+        # rods (one per robot that may take one): kinematic boxes the fabric collides with, parked
+        # out of the way until a robot holds one (set_tool_pose). Bodies can't be added after
+        # finalize, so a few slots are made up front.
+        self.tool_bodies = [
+            builder.add_body(xform=wp.transform(wp.vec3(*self._parked(i)), wp.quat_identity()), is_kinematic=True,
+                             label=f"rod{i}")
+            for i in range(tool_slots)
+        ]
+        for b in self.tool_bodies:
+            builder.add_shape_box(b, hx=rod_half[0], hy=rod_half[1], hz=rod_half[2],
+                                  cfg=newton.ModelBuilder.ShapeConfig(mu=rod_mu))
+        self.tool_slot: dict[str, int] = {}  # key -> index into tool_bodies
         self.starts = []
         names = names or ITEMS[: len(rest)]
         for k, (P, T) in enumerate(zip(rest, tris)):
@@ -90,6 +103,37 @@ class NewtonCloth:
     def set_positions(self, P: np.ndarray) -> None:
         self.s0.particle_q.assign(np.asarray(P, dtype=np.float32))
         self.s0.particle_qd.zero_()
+
+    # --------------------------------------------------------------- tools
+    @staticmethod
+    def _parked(i: int) -> tuple:
+        return (50.0 + i, 50.0, 2.0)
+
+    def set_tool_pose(self, key: str, pos, quat_xyzw, vel=(0.0, 0.0, 0.0)) -> None:
+        """Place `key`'s rod (pos: its centre). vel (m/s) lets the contact see it moving."""
+        if key not in self.tool_slot:
+            if len(self.tool_slot) >= len(self.tool_bodies):
+                raise RuntimeError("no free rod slot: make NewtonCloth with more tool_slots")
+            self.tool_slot[key] = len(self.tool_slot)
+        self._write_body(self.tool_bodies[self.tool_slot[key]], [*pos, *quat_xyzw], [*vel, 0.0, 0.0, 0.0])
+
+    def park_tool(self, key: str) -> None:
+        i = self.tool_slot.get(key)
+        if i is not None:
+            self._write_body(self.tool_bodies[i], [*self._parked(i), 0.0, 0.0, 0.0, 1.0], [0.0] * 6)
+
+    def tool_pose(self, key: str) -> np.ndarray | None:
+        i = self.tool_slot.get(key)
+        return None if i is None else self.s0.body_q.numpy()[self.tool_bodies[i]].copy()
+
+    def _write_body(self, b: int, q, qd) -> None:
+        for st in (self.s0, self.s1):
+            a = st.body_q.numpy()
+            a[b] = q
+            st.body_q.assign(a)
+            v = st.body_qd.numpy()
+            v[b] = qd
+            st.body_qd.assign(v)
 
     # --------------------------------------------------------------- holds
     def _set_kinematic(self, idx: np.ndarray, kinematic: bool) -> None:
