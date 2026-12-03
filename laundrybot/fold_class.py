@@ -114,10 +114,12 @@ def _features(m, hm, back):
 
 
 class FoldClassifier:
-    """Logistic regression on fold_features (clipped to the 5-95% training range): P(the flap lies on top)."""
+    """P(the flap lies on top) from fold_features: logistic regression (features clipped
+    to the 5-95% training range) or, with "trees" in the file, boosted regression trees."""
 
     def __init__(self, data: dict):
         self.names = data["names"]
+        self.trees = data.get("trees")  # [{"left","right","feature","threshold","value"}], with "init", "rate"
         self.mean = np.asarray(data["mean"], float)
         self.std = np.asarray(data["std"], float)
         self.w = np.asarray(data["w"], float)
@@ -134,12 +136,22 @@ class FoldClassifier:
     def __call__(self, f: dict) -> float:
         if not f:
             return 0.5
-        z = float(self.vector(f) @ self.w + self.b)
+        if self.trees is not None:
+            x = np.array([float(f.get(k, np.nan)) for k in self.names])
+            x = np.where(np.isfinite(x), x, self.mean)
+            z = self.b
+            for t in self.trees:
+                i = 0
+                while t["left"][i] != -1:
+                    i = t["left"][i] if x[t["feature"][i]] <= t["threshold"][i] else t["right"][i]
+                z += self.info.get("rate", 0.1) * t["value"][i]
+        else:
+            z = float(self.vector(f) @ self.w + self.b)
         return 1.0 / (1.0 + math.exp(-z))
 
     def to_dict(self) -> dict:
         return {"names": self.names, "mean": self.mean.tolist(), "std": self.std.tolist(), "w": self.w.tolist(), "b": self.b,
-                "lo": self.lo.tolist(), "hi": self.hi.tolist(), "info": self.info}
+                "lo": self.lo.tolist(), "hi": self.hi.tolist(), "trees": self.trees, "info": self.info}
 
     def save(self, path: Path = MODEL_PATH) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=1))

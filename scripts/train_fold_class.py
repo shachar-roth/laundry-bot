@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from laundrybot.fold_class import MODEL_PATH, FoldClassifier, fold_features  # noqa: E402
 from laundrybot.spreading import HeightMap  # noqa: E402
 
-NAMES = ["back", "edge_slope_rel", "edge_width_lines", "after_edge", "crease_rel", "lines", "seen", "edge_width", "pre_edge_drop"]
+NAMES = ["after_edge", "back", "crease_rel", "edge_at", "edge_slope_rel", "edge_width", "edge_width_lines", "lines", "plateau", "plateau_std", "pre_edge_drop", "seen"]
 
 
 def as_map(lo, res, height) -> HeightMap | None:
@@ -72,7 +72,8 @@ def main() -> int:
     ap.add_argument("runs", nargs="+", type=Path)
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--max-off", type=float, default=0.12, help="max distance of the found fold line from the planted one (m)")
-    ap.add_argument("--C", type=float, default=1.0)
+    ap.add_argument("--C", type=float, default=0.3)
+    ap.add_argument("--model", choices=["trees", "logistic"], default="trees")
     args = ap.parse_args()
     from sklearn.linear_model import LogisticRegression
 
@@ -93,9 +94,12 @@ def main() -> int:
     for k, name in enumerate(NAMES):
         a, b = X[y == 1, k], X[y == 0, k]
         print(f"  {name:18s} on top {np.median(a):+.4f}   tucked {np.median(b):+.4f}")
+    from sklearn.ensemble import GradientBoostingClassifier
     from sklearn.model_selection import cross_val_predict
 
-    pred = cross_val_predict(LogisticRegression(C=args.C, max_iter=3000), Z, y, cv=10, method="predict_proba")[:, 1]
+    make = (lambda: GradientBoostingClassifier(max_depth=2, n_estimators=100, learning_rate=0.1, random_state=0)) \
+        if args.model == "trees" else (lambda: LogisticRegression(C=args.C, max_iter=3000))
+    pred = cross_val_predict(make(), Z if args.model == "logistic" else X, y, cv=10, method="predict_proba")[:, 1]
     acc = float(np.mean((pred >= 0.5) == y))
     sure = np.abs(pred - 0.5) >= 0.3
     print(f"10-fold cross-validated accuracy {acc:.1%}; when confident (p<0.2 or >0.8, {sure.mean():.0%} of folds): "
@@ -103,10 +107,26 @@ def main() -> int:
     for item in sorted({r["item"] for r in good}):
         k = np.array([r["item"] == item for r in good])
         print(f"  {item}: {np.mean((pred[k] >= 0.5) == y[k]):.1%} of {k.sum()}")
-    clf = LogisticRegression(C=args.C, max_iter=2000).fit(Z, y)
-    model = FoldClassifier({"names": NAMES, "mean": mean.tolist(), "std": std.tolist(), "w": clf.coef_[0].tolist(),
-                            "b": float(clf.intercept_[0]), "lo": lo.tolist(), "hi": hi.tolist(),
-                            "info": {"n": int(len(y)), "cv_accuracy": round(acc, 3), "runs": [r.name for r in args.runs]}})
+    data = {"names": NAMES, "mean": med.tolist(), "std": std.tolist(), "lo": lo.tolist(), "hi": hi.tolist()}
+    if args.model == "trees":
+        gb = make().fit(X, y)
+        p0 = float(np.clip(y.mean(), 1e-6, 1 - 1e-6))
+        trees = [{"left": e.tree_.children_left.tolist(), "right": e.tree_.children_right.tolist(),
+                  "feature": e.tree_.feature.tolist(), "threshold": e.tree_.threshold.tolist(),
+                  "value": e.tree_.value[:, 0, 0].tolist()} for e in gb.estimators_[:, 0]]
+        data.update(w=[0.0] * len(NAMES), b=float(np.log(p0 / (1 - p0))), trees=trees)
+        rate = 0.1
+    else:
+        clf = make().fit(Z, y)
+        data.update(mean=mean.tolist(), w=clf.coef_[0].tolist(), b=float(clf.intercept_[0]))
+        rate = None
+    model = FoldClassifier({**data,
+                            "info": {"n": int(len(y)), "cv_accuracy": round(acc, 3), "model": args.model, "rate": rate,
+                                     "runs": [r.name for r in args.runs]}})
+    if args.model == "trees":  # the exported model must give sklearn's answers
+        gb_p = gb.predict_proba(X)[:, 1]
+        ours = np.array([model(dict(zip(NAMES, row))) for row in X])
+        print(f"export check: max |difference| {np.max(np.abs(gb_p - ours)):.2e}")
     if args.save:
         model.save(MODEL_PATH)
         print(f"saved {MODEL_PATH}")
