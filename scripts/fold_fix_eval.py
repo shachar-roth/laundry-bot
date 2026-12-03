@@ -30,6 +30,7 @@ def main() -> int:
     ap.add_argument("--first", type=int, default=0, help="--random: first seed")
     ap.add_argument("--dump", action="store_true", help="collect fold-classifier data: stop at the first fix decision, save it")
     ap.add_argument("--trial-args", default="", help="extra spread_run arguments")
+    ap.add_argument("--fix-order", default=None, help="fixed fold-fix move order, e.g. tuck,rod-over,rod-under (no classifier)")
     args = ap.parse_args()
     states = args.out / "states"
     gen = ["--random", str(args.random), "--first", str(args.first)] if args.random else ["--seeds", *map(str, args.seeds)]
@@ -46,7 +47,7 @@ def main() -> int:
                "--out", str(args.out / "trials"), "--max-time", str(args.max_time)] + (["--video"] if args.video else [])
         if args.dump:
             cmd += ["--dump-fix", str(args.out / "trials" / f"{e['tag']}_fix.npz"), "--fix-decision-only", "--no-images", "--no-fold-model"]
-        cmd += args.trial_args.split()
+        cmd += args.trial_args.split() + (["--fix-order", args.fix_order] if args.fix_order else [])
         with open(args.out / f"{e['tag']}.log", "w") as f:
             code = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
         rf = args.out / "trials" / f"{e['tag']}.json"
