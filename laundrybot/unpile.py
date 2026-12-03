@@ -23,6 +23,7 @@ import numpy as np
 from .interfaces import ROD_GRIP_TILT, ROD_SIZE
 from .director import CTRL_DT, Director, FoldFailed, Pose2D, RobotState, Task, min_jerk, parallel, wrap
 from . import garment_check
+from .fold_class import fold_features
 from .kinematics import HAND_DOWN, Unreachable, arm_ik
 from .perception import ClothDetector, ClothObservation
 from .spreading import EdgeScorer, HeightMap, corner_angle, edge_features, probe_features
@@ -77,6 +78,9 @@ class Unpiler(Director):
         self.height_maps: list = []  # (name, HeightMap) from wrist surveys
         self.garment_check = None  # latest flat-shape check (for drawing)
         self.checks: list = []  # every flat-shape check: (name, GarmentCheck)
+        self.fold_classifier = None  # fold features -> P(flap lies on top); see fold_class.py
+        self.fold_looks: list = []  # (name, fine HeightMap) of each close look at a fold
+        self.on_fix_decision = None  # callback(name, view, missing part, height map, check), for collecting data
         self.scorer: EdgeScorer | None = None
         self.edge_net: EdgeNet | None = None
         self.probe_scorer: EdgeScorer | None = None
@@ -514,13 +518,14 @@ class Unpiler(Director):
         yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
         self.fold_line, self.keypoints = None, {}
 
-    def drag_edge(self, robots, n: np.ndarray) -> Task:
+    def drag_edge(self, robots, n: np.ndarray, dist: float | None = None) -> Task:
         """Unroll: both back away from the bulk together, drawing the fabric out flat."""
         for r in robots:
             r.status = "unrolling"
         p0 = [self.pose(r).xy.copy() for r in robots]
         yaws = [self.pose(r).yaw for r in robots]
-        dist = min(self.EDGE_DRAG, *[max((dd for dd in np.linspace(0, self.EDGE_DRAG, 15)
+        want = self.EDGE_DRAG if dist is None else dist
+        dist = min(want, *[max((dd for dd in np.linspace(0, want, 15)
                                            if self.in_bounds(p - n * dd, 0.05)), default=0.0) for p in p0])
         T = max(3.0, dist / 0.08)
         steps = int(T / CTRL_DT)
@@ -652,20 +657,31 @@ class Unpiler(Director):
             if chk.fit < self.FIX_MIN_FIT:
                 self.log(f"{name}: doesn't match its flat shape well enough ({chk.fit:.0%} inside) to say what's folded")
                 return
-            todo = []
-            for m in chk.missing:
-                done = [lv for c, lv in tried if np.linalg.norm(c - m.crease) < 0.08]
-                if m.area >= self.FIX_MIN_AREA and len(done) < len(self.ROD_LEVELS):
-                    todo.append((m, list(self.ROD_LEVELS)[len(done)]))
+            todo = [m for m in chk.missing if m.area >= self.FIX_MIN_AREA
+                    and len([1 for c, _ in tried if np.linalg.norm(c - m.crease) < 0.08]) < len(self.FIX_MOVES)]
             if not todo:
                 return
-            m, level = todo[0]
-            tried.append((m.crease, level))
+            m = todo[0]
             hm = yield from self.survey(name, v)
+            v = self.focus(name)
+            seen_back, _ = self.doubled_extent(v, m, hm, 0.4)
+            back = max(seen_back, min(m.depth, 0.3))
+            close = (yield from self.look_at_fold(name, m, back)) if self.FOLD_LOOK else None
+            feats = fold_features(v, m, close, back) if close is not None else {}
+            p_top = self.fold_classifier(feats) if self.fold_classifier is not None and feats else None
+            if self.on_fix_decision:
+                self.on_fix_decision(name, v, m, hm, chk, close, feats)
+            done_moves = [mv for c, mv in tried if np.linalg.norm(c - m.crease) < 0.08]
+            move = next(mv for mv in self.fix_order(p_top) if mv not in done_moves)
+            tried.append((m.crease, move))
             area0 = v.area
-            entry = {"strategy": "fix", "mode": f"rod-{level}", "part": m.part, "est_coverage": round(chk.coverage, 3),
-                     "fit": round(chk.fit, 3), "missing_m2": round(m.area, 4), "depth": round(m.depth, 3), "attempt": attempt + 1}
-            done = yield from self.rod_sweep(name, self.focus(name), m, hm, level, entry)
+            entry = {"strategy": "fix", "mode": move, "part": m.part, "est_coverage": round(chk.coverage, 3),
+                     "fit": round(chk.fit, 3), "missing_m2": round(m.area, 4), "depth": round(m.depth, 3), "attempt": attempt + 1,
+                     "p_on_top": None if p_top is None else round(float(p_top), 3)}
+            if move == "tuck":
+                done = yield from self.tuck_pull(name, v, m, hm, entry)
+            else:
+                done = yield from self.rod_sweep(name, v, m, hm, move.split("-")[1], entry)
             entry["done"] = bool(done)
             self.spread_log.append(entry)
             views = yield from self.observe_items()
@@ -673,7 +689,98 @@ class Unpiler(Director):
                 self.on_spread(name)
             area = views[name].area if name in views else 0.0
             self.history[name].append(area)
-            self.log(f"{name}: rod sweep ({level}) on the {m.part}: visible area {area0:.3f} -> {area:.3f} m^2")
+            self.log(f"{name}: {move} on the {m.part}: visible area {area0:.3f} -> {area:.3f} m^2")
+
+    # fix moves, in the order tried on one fold when it's unknown how it lies:
+    # rod sweeps (a flap on top: "rod-over"), pulling the garment off a tucked flap ("tuck")
+    FIX_MOVES = ("rod-over", "tuck", "rod-under")
+
+    def fix_order(self, p_top: float | None) -> tuple:
+        """Moves for one fold, by the classifier's belief that the flap lies on top."""
+        if p_top is None:
+            return self.FIX_MOVES
+        return ("rod-over", "rod-under", "tuck") if p_top >= 0.5 else ("tuck", "rod-under", "rod-over")
+
+    FOLD_LOOK = True  # take a close look at each fold before fixing it (for the fold classifier)
+    FOLD_LOOK_R, FOLD_LOOK_Z = 0.30, 0.18  # fingertip reach and height while looking: camera ~0.3 m up
+
+    def look_at_fold(self, name: str, m, back: float) -> Task:
+        """A close look at a fold: one robot holds its wrist camera ~30 cm above the
+        doubled part, from the empty side of the fold, and makes a fine (4 mm)
+        height map of it from two depth images. None if it can't get there."""
+        u, c = m.direction, m.crease
+        p = c - u * (0.55 * back)
+        stand = None
+        for da in np.radians([0, 30, -30, 60, -60, 90, -90]):
+            ca, sa = math.cos(da), math.sin(da)
+            w = np.array([ca * u[0] - sa * u[1], sa * u[0] + ca * u[1]])
+            q = p + w * self.FOLD_LOOK_R
+            if self.in_bounds(q, 0.05):
+                stand = (q, w)
+                break
+        if stand is None:
+            return None
+        rs = min(self.robots[:2], key=lambda r: np.linalg.norm(self.pose(r).xy - stand[0]))
+        if not hasattr(rs.driver, "wrist_depth"):
+            return None
+        self.phase = f"{name}: a close look at the {m.part} fold"
+        yield from self.drive_all([(rs, Pose2D(float(stand[0][0]), float(stand[0][1]), math.atan2(-stand[1][1], -stand[1][0])))])
+        r = float(np.linalg.norm(p - self.pose(rs).xy))
+        r = r if self.can_reach(r) else self.FOLD_LOOK_R
+        try:
+            yield from self.move_arm(rs, r, self.FOLD_LOOK_Z, speed=0.2)
+        except Unreachable:
+            return None
+        yield from self.wait(1.0)
+        hm = HeightMap(p - 0.32, p + 0.32, res=0.004)
+        for _ in range(2):
+            depth, K, T_rc = rs.driver.wrist_depth()
+            img, _, _ = rs.driver.wrist_camera()
+            hm.add(depth, K, self._cam_world(rs, T_rc), self.detectors[name].mask(img), step=1)
+            yield from self.wait(0.3)
+        yield from self.move_arm(rs, *self.HOME_TIP)
+        self.fold_looks.append((name, hm))
+        return hm
+
+    TUCK_MIN_BEHIND = 0.05  # the edge grabbed must be at least this far behind the flap's hidden edge
+
+    def tuck_pull(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
+        """Unfold a flap tucked underneath by pulling the garment off it.
+
+        Both robots take the edge on the far side of the garment (away from the
+        fold) and draw the garment away by twice the flap's length: the top layer
+        slides over the flap, which floor friction holds in place, so the fold
+        rolls back to the flap's end and is gone. The garment ends up flat, moved
+        over."""
+        u, c = m.direction, m.crease
+        seen_back, seen = self.doubled_extent(v, m, hm, 0.5)
+        back = max(seen_back, min(m.depth, 0.4))
+        entry.update(back=round(back, 3), seen_back=round(seen_back, 3), doubled_seen=seen)
+        home = self.spots[self.spot_of[name]] if name in self.spot_of else self.work_centre
+        best = None
+        for cand in self.edge_candidates(v, home):
+            g = np.asarray(cand["grabs"])
+            behind = float(np.min((c - g) @ u))  # how far behind the fold line, along -u
+            align = float(cand["n"] @ u)  # n points from the edge into the garment: want it toward the fold
+            if align < 0.85 or behind < back + self.TUCK_MIN_BEHIND:
+                continue
+            score = align + 0.5 * behind
+            if best is None or score > best[0]:
+                best = (score, cand)
+        if best is None:
+            self.log(f"{name}: no edge behind the {m.part} fold to pull the garment off it by")
+            return False
+        cand = best[1]
+        entry.update(align=round(float(cand["n"] @ u), 3))
+        self.phase = f"{name}: pulling it off the tucked {m.part}"
+        got = yield from self.grasp_edge(name, cand)
+        if got is None:
+            return False
+        robots, _, _ = got
+        dist = 2 * back + 0.05
+        entry["pull"] = round(dist, 3)
+        yield from self.drag_edge(robots, cand["n"], dist)
+        return True
 
     # rod bottom above the floor, in fabric layers: "over" slides on the lower layer, under a
     # flap folded on top; "under" slides along the floor, under a flap tucked beneath

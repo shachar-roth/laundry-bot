@@ -26,10 +26,15 @@ def main() -> int:
     ap.add_argument("--max-time", type=float, default=400.0)
     ap.add_argument("--video", action="store_true")
     ap.add_argument("--only", nargs="+", default=None, help="state name prefixes to run, e.g. shirt_sleeve towel")
+    ap.add_argument("--random", type=int, default=0, help="N random folds instead of the 5 standard ones")
+    ap.add_argument("--first", type=int, default=0, help="--random: first seed")
+    ap.add_argument("--dump", action="store_true", help="collect fold-classifier data: stop at the first fix decision, save it")
+    ap.add_argument("--trial-args", default="", help="extra spread_run arguments")
     args = ap.parse_args()
     states = args.out / "states"
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "make_fold_states.py"), "--out", str(states), "--seeds",
-                    *map(str, args.seeds)], check=True, stdout=subprocess.DEVNULL)
+    gen = ["--random", str(args.random), "--first", str(args.first)] if args.random else ["--seeds", *map(str, args.seeds)]
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "make_fold_states.py"), "--out", str(states), *gen],
+                   check=True, stdout=subprocess.DEVNULL)
     index = json.loads((states / "index.json").read_text())
     if args.only:
         index = [e for e in index if any(e["tag"].startswith(p) for p in args.only)]
@@ -39,11 +44,14 @@ def main() -> int:
         cmd = [sys.executable, "-m", "laundrybot.eval.spread_run", "--item", e["item"], "--seed", str(e["seed"]),
                "--strategy", "fix-only", "--start-state", str(states / f"{e['tag']}.npz"), "--tag", e["tag"],
                "--out", str(args.out / "trials"), "--max-time", str(args.max_time)] + (["--video"] if args.video else [])
+        if args.dump:
+            cmd += ["--dump-fix", str(args.out / "trials" / f"{e['tag']}_fix.npz"), "--fix-decision-only", "--no-images", "--no-fold-model"]
+        cmd += args.trial_args.split()
         with open(args.out / f"{e['tag']}.log", "w") as f:
             code = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
         rf = args.out / "trials" / f"{e['tag']}.json"
         r = json.loads(rf.read_text()) if rf.exists() else {"error": f"exit {code}"}
-        r.update(fold=e["fold"], side=e["side"], state=e["tag"])
+        r.update({k: e[k] for k in e if k not in ("tag",)}, state=e["tag"])
         print(f"[{time.time() - t0:5.0f}s] {e['tag']}: {r.get('start')} -> {r.get('final')} {r.get('error') or ''}", flush=True)
         return r
 

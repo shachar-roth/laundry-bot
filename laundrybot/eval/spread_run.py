@@ -53,6 +53,11 @@ def main() -> None:
     ap.add_argument("--dump-decision", type=Path, default=None,
                     help="save what the robots saw at the first edge choice (height map, outline, candidates) to this .npz")
     ap.add_argument("--decision-only", action="store_true", help="stop right after the first edge choice (with --dump-decision)")
+    ap.add_argument("--dump-fix", type=Path, default=None,
+                    help="save what the robots measured at the first fold-fix decision (height maps, fold features) to this .npz")
+    ap.add_argument("--fix-decision-only", action="store_true", help="stop right after the first fold-fix decision")
+    ap.add_argument("--fold-model", type=Path, default=None, help="fold classifier (default: the package's, if any)")
+    ap.add_argument("--no-fold-model", action="store_true", help="don't use a fold classifier (fixed move order)")
     ap.add_argument("--no-images", action="store_true")
     ap.add_argument("--video", action="store_true", help="also record <tag>.mp4: the ceiling camera, 15x real time")
     args = ap.parse_args()
@@ -141,6 +146,29 @@ def main() -> None:
         )
 
     d.on_decision = on_decision
+    if not args.no_fold_model:
+        from ..fold_class import MODEL_PATH, FoldClassifier
+
+        d.fold_classifier = FoldClassifier.load(args.fold_model or MODEL_PATH)
+    fix_decided = []
+
+    def on_fix_decision(name, v, m, hm, chk, close, feats):
+        if fix_decided or args.dump_fix is None:
+            fix_decided.append(True)
+            return
+        fix_decided.append(True)
+        args.dump_fix.parent.mkdir(parents=True, exist_ok=True)
+        pieces = v.piece_outlines or [v.outline]
+        grid = lambda h, k: getattr(h, k) if h is not None else np.zeros((0, 0))
+        np.savez_compressed(
+            args.dump_fix, coverage=trace[-1], est_coverage=chk.coverage, fit=chk.fit, part=m.part, area=m.area,
+            crease=m.crease, direction=m.direction, depth=m.depth, crease_ends=np.array(m.crease_ends, float).reshape(-1, 2),
+            outline=np.concatenate(pieces), features=json.dumps(feats),
+            hm_lo=grid(hm, "lo"), hm_res=hm.res if hm else 0.0, hm_height=grid(hm, "height"),
+            close_lo=grid(close, "lo"), close_res=close.res if close else 0.0, close_height=grid(close, "height"),
+        )
+
+    d.on_fix_decision = on_fix_decision
 
     def task():
         yield from d._start()
@@ -199,6 +227,8 @@ def main() -> None:
         if args.max_attempts and len(trace) - 1 >= args.max_attempts:
             break
         if args.decision_only and decided:
+            break
+        if args.fix_decision_only and fix_decided:
             break
     if video is not None:
         last = camera.capture()
