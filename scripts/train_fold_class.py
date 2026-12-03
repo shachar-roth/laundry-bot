@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from laundrybot.fold_class import MODEL_PATH, FoldClassifier, fold_features  # noqa: E402
 from laundrybot.spreading import HeightMap  # noqa: E402
 
-NAMES = ["step", "edge_width", "edge_width_lines", "edge_slope_rel", "pre_edge_drop", "crease_rel", "plateau_std", "edge_at_rel"]
+NAMES = ["plateau", "edge_width", "edge_width_lines", "edge_slope_rel", "pre_edge_drop", "crease_rel", "plateau_std", "after_edge"]
 
 
 def as_map(lo, res, height) -> HeightMap | None:
@@ -61,8 +61,6 @@ def load(runs: list[Path]) -> list[dict]:
             saved = json.loads(str(z["features"]) or "{}")
             back = float(saved.get("back", max(min(float(z["depth"]), 0.3), 0.06)))
             feats = fold_features(None, m, close, back) if close is not None else {}
-            if feats:
-                feats["edge_at_rel"] = feats.get("edge_at", np.nan) / max(back, 1e-3)
             rows.append({"run": run.name, "tag": tag, "item": e["item"], "side": e["side"], "on_top": e["side"] == "over",
                          "off_line": off, "align": align, "est_coverage": float(z["est_coverage"]), "features": feats,
                          "survey_features": fold_features(None, m, survey, back) if survey is not None else {}})
@@ -73,7 +71,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+", type=Path)
     ap.add_argument("--save", action="store_true")
-    ap.add_argument("--max-off", type=float, default=0.06, help="max distance of the found fold line from the planted one (m)")
+    ap.add_argument("--max-off", type=float, default=0.12, help="max distance of the found fold line from the planted one (m)")
     ap.add_argument("--C", type=float, default=1.0)
     args = ap.parse_args()
     from sklearn.linear_model import LogisticRegression

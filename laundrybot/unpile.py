@@ -702,7 +702,8 @@ class Unpiler(Director):
         return ("rod-over", "rod-under", "tuck") if p_top >= 0.5 else ("tuck", "rod-under", "rod-over")
 
     FOLD_LOOK = True  # take a close look at each fold before fixing it (for the fold classifier)
-    FOLD_LOOK_R, FOLD_LOOK_Z = 0.30, 0.18  # fingertip reach and height while looking: camera ~0.3 m up
+    FOLD_LOOK_R, FOLD_LOOK_Z = 0.24, 0.18  # robot stands this far from the spot; fingertip height (camera ~0.3 m up)
+    FOLD_LOOK_PAST = 0.08  # fingertip this far beyond the spot
 
     def look_at_fold(self, name: str, m, back: float) -> Task:
         """A close look at a fold: one robot holds its wrist camera ~30 cm above the
@@ -725,8 +726,9 @@ class Unpiler(Director):
             return None
         self.phase = f"{name}: a close look at the {m.part} fold"
         yield from self.drive_all([(rs, Pose2D(float(stand[0][0]), float(stand[0][1]), math.atan2(-stand[1][1], -stand[1][0])))])
-        r = float(np.linalg.norm(p - self.pose(rs).xy))
-        r = r if self.can_reach(r) else self.FOLD_LOOK_R
+        # the camera sits behind the finger: reach past the spot so the finger doesn't hide it
+        r = float(np.linalg.norm(p - self.pose(rs).xy)) + self.FOLD_LOOK_PAST
+        r = r if self.can_reach(r) else self.FOLD_LOOK_R + self.FOLD_LOOK_PAST
         try:
             yield from self.move_arm(rs, r, self.FOLD_LOOK_Z, speed=0.2)
         except Unreachable:

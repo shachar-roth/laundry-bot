@@ -51,56 +51,64 @@ def fold_features(v, m, hm, back: float | None = None) -> dict:
         return _features(m, hm, back)
 
 
+def _crossing(prof: np.ndarray, level: float, k0: int) -> int | None:
+    """First index at or after k0 where the profile drops below level."""
+    k = np.nonzero((prof < level) & (np.arange(len(prof)) >= k0))[0]
+    return int(k[0]) if len(k) else None
+
+
 def _features(m, hm, back):
-    back = float(back if back is not None else max(min(m.depth, 0.3), 0.06))
-    s, P = _profiles(m, hm, back)
-    prof = np.nanmedian(P, axis=0) if np.isfinite(P).any() else np.full(len(s), np.nan)
-    f: dict[str, float] = {"back": back, "seen": float(np.isfinite(prof).mean())}
-    inside = (s > 0.02) & (s < back - 0.03)
-    beyond = (s > back + 0.05)
-    plateau = float(np.nanmedian(prof[inside])) if np.isfinite(prof[inside]).any() else np.nan
-    base = float(np.nanmedian(prof[beyond])) if np.isfinite(prof[beyond]).any() else np.nan
-    f["plateau"], f["beyond"] = plateau, base
-    step = plateau - base if np.isfinite(plateau) and np.isfinite(base) else np.nan
-    f["step"] = step
-    # where and how sharply the doubled part ends: from 80% to 20% of the step
-    if np.isfinite(step) and step > 0.002:
-        sm = np.where(np.isfinite(prof), prof, np.interp(s, s[np.isfinite(prof)], prof[np.isfinite(prof)]))
-        hi_lvl, lo_lvl = base + 0.8 * step, base + 0.2 * step
-        last_hi = np.nonzero((sm >= hi_lvl) & (s > 0))[0]
-        k0 = int(last_hi.max()) if len(last_hi) else 0
-        after = np.nonzero((sm <= lo_lvl) & (np.arange(len(s)) > k0))[0]
-        k1 = int(after.min()) if len(after) else len(s) - 1
-        f["edge_at"] = float(s[k0])
-        f["edge_width"] = float(s[k1] - s[k0])
-        g = np.gradient(sm, STEP)
-        win = (np.arange(len(s)) >= max(k0 - 3, 0)) & (np.arange(len(s)) <= k1 + 3)
-        f["edge_slope"] = float(-np.min(g[win])) if win.any() else np.nan
-        f["edge_slope_rel"] = f["edge_slope"] * 0.01 / step  # per cm, as a fraction of the step
-        # curvature just before the edge: a hem on top stays level to its end, a drape rounds off early
-        pre = (s > s[k0] - 0.03) & (s <= s[k0])
-        f["pre_edge_drop"] = float((plateau - np.nanmean(prof[pre])) / step) if np.isfinite(prof[pre]).any() else np.nan
-    else:
-        f.update(edge_at=np.nan, edge_width=np.nan, edge_slope=np.nan, edge_slope_rel=np.nan, pre_edge_drop=np.nan)
-    # the fold line itself: a flap on top rounds up over the crease; a tucked flap's crease is the top layer curling down
-    near = (s >= -0.01) & (s <= 0.015)
-    f["crease_rel"] = float((np.nanmean(prof[near]) - base) / step) if np.isfinite(step) and step > 0.002 and np.isfinite(prof[near]).any() else np.nan
-    # roughness of the top of the doubled part (a flap's top vs the garment's own surface)
-    f["plateau_std"] = float(np.nanstd(P[:, inside])) if np.isfinite(P[:, inside]).any() else np.nan
-    # sharpness across the lateral lines (median of per-line widths)
-    widths = []
-    for row in P:
+    back = float(back)
+    s, P = _profiles(m, hm, max(back, 0.2))
+    filled = []
+    for row in P:  # gaps (occlusion, dropouts) filled along each line
         ok = np.isfinite(row)
-        if ok.sum() < 10 or not np.isfinite(step) or step <= 0.002:
+        filled.append(np.interp(s, s[ok], row[ok]) if ok.sum() >= 10 else np.full(len(s), np.nan))
+    F = np.array(filled)
+    good = np.isfinite(F).all(axis=1)
+    f: dict[str, float] = {"back": back, "seen": float(np.isfinite(P).mean()), "lines": float(good.sum())}
+    keys = ("plateau", "edge_at", "edge_width", "edge_slope_rel", "pre_edge_drop", "crease_rel", "plateau_std",
+            "after_edge", "edge_width_lines")
+    if not good.any():
+        return {**f, **{k: np.nan for k in keys}}
+    prof = np.median(F[good], axis=0)
+    # excess is measured from the single layer, so the single layer is ~0; the doubled part
+    # starts at the fold line: its level is what lies just behind it
+    near = (s >= 0.015) & (s <= 0.05)
+    plateau = float(np.median(prof[near]))
+    f["plateau"] = plateau
+    if plateau < 0.004:  # nothing doubled behind the fold line
+        return {**f, **{k: np.nan for k in keys if k != "plateau"}}
+    k_start = int(np.searchsorted(s, 0.03))
+    k_hi = _crossing(prof, 0.8 * plateau, k_start)
+    k_mid = _crossing(prof, 0.5 * plateau, k_start)
+    k_lo = _crossing(prof, 0.2 * plateau, k_start)
+    if k_mid is None:
+        return {**f, **{k: np.nan for k in keys if k != "plateau"}}
+    k_hi = k_hi if k_hi is not None and k_hi <= k_mid else k_mid
+    k_lo = k_lo if k_lo is not None else len(s) - 1
+    f["edge_at"] = float(s[k_mid])  # where the doubled part ends: the flap's (visible or hidden) edge
+    f["edge_width"] = float(s[k_lo] - s[k_hi])
+    g = np.gradient(prof, STEP)
+    lo_k, hi_k = max(k_hi - 2, 0), min(k_lo + 3, len(s))
+    f["edge_slope_rel"] = float(-np.min(g[lo_k:hi_k]) * 0.01 / plateau)  # steepest drop per cm, as a fraction of the step
+    pre = (s > s[k_mid] - 0.04) & (s <= s[k_mid] - 0.01) & (s > 0.015)
+    f["pre_edge_drop"] = float((plateau - np.mean(prof[pre])) / plateau) if pre.any() else np.nan
+    cr = (s >= -0.01) & (s <= 0.01)
+    f["crease_rel"] = float(np.mean(prof[cr]) / plateau)
+    mid = (s > 0.015) & (s < s[k_mid] - 0.01)
+    f["plateau_std"] = float(np.std(F[good][:, mid]) / plateau) if mid.any() else np.nan
+    aft = (s > s[k_mid] + 0.02) & (s < s[k_mid] + 0.06)
+    f["after_edge"] = float(np.mean(prof[aft]) / plateau) if aft.any() else np.nan
+    widths = []
+    for row in F[good]:
+        lv = float(np.median(row[near]))
+        if lv < 0.004:
             continue
-        r = np.interp(s, s[ok], row[ok])
-        hi_i = np.nonzero((r >= base + 0.8 * step) & (s > 0))[0]
-        if not len(hi_i):
-            continue
-        k0 = int(hi_i.max())
-        lo_i = np.nonzero((r <= base + 0.2 * step) & (np.arange(len(s)) > k0))[0]
-        if len(lo_i):
-            widths.append(float(s[int(lo_i.min())] - s[k0]))
+        a_ = _crossing(row, 0.8 * lv, k_start)
+        b_ = _crossing(row, 0.2 * lv, k_start)
+        if a_ is not None and b_ is not None and b_ >= a_:
+            widths.append(float(s[b_] - s[a_]))
     f["edge_width_lines"] = float(np.median(widths)) if widths else np.nan
     return f
 
