@@ -8,7 +8,7 @@ garment with one random fold whose side (over / under) is known. Features are
 recomputed from the saved close-look height maps (laundrybot/fold_class.py),
 so changing them needs no new simulation. Decisions whose fold line isn't the
 planted one (the check picked something else) are left out. Reports
-leave-one-out accuracy, then fits on everything; --save writes the package model.
+10-fold cross-validated accuracy, then fits on everything; --save writes the package model.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from laundrybot.fold_class import MODEL_PATH, FoldClassifier, fold_features  # noqa: E402
 from laundrybot.spreading import HeightMap  # noqa: E402
 
-NAMES = ["plateau", "edge_width", "edge_width_lines", "edge_slope_rel", "pre_edge_drop", "crease_rel", "plateau_std", "after_edge"]
+NAMES = ["back", "edge_slope_rel", "edge_width_lines", "after_edge", "crease_rel", "lines", "seen", "edge_width", "pre_edge_drop"]
 
 
 def as_map(lo, res, height) -> HeightMap | None:
@@ -84,29 +84,29 @@ def main() -> int:
         return 1
     X = np.array([[r["features"].get(k, np.nan) for k in NAMES] for r in good], float)
     y = np.array([r["on_top"] for r in good], int)
-    mean = np.nanmean(X, axis=0)
-    X = np.where(np.isfinite(X), X, mean)
-    std = X.std(axis=0) + 1e-9
+    med = np.nanmedian(X, axis=0)
+    X = np.where(np.isfinite(X), X, med)
+    lo, hi = np.percentile(X, 5, axis=0), np.percentile(X, 95, axis=0)
+    X = np.clip(X, lo, hi)
+    mean, std = X.mean(axis=0), X.std(axis=0) + 1e-9
     Z = (X - mean) / std
     for k, name in enumerate(NAMES):
         a, b = X[y == 1, k], X[y == 0, k]
         print(f"  {name:18s} on top {np.median(a):+.4f}   tucked {np.median(b):+.4f}")
-    pred = np.zeros(len(y))
-    for i in range(len(y)):  # leave one out
-        tr = np.arange(len(y)) != i
-        clf = LogisticRegression(C=args.C, max_iter=2000).fit(Z[tr], y[tr])
-        pred[i] = clf.predict_proba(Z[i : i + 1])[0, 1]
+    from sklearn.model_selection import cross_val_predict
+
+    pred = cross_val_predict(LogisticRegression(C=args.C, max_iter=3000), Z, y, cv=10, method="predict_proba")[:, 1]
     acc = float(np.mean((pred >= 0.5) == y))
     sure = np.abs(pred - 0.5) >= 0.3
-    print(f"leave-one-out accuracy {acc:.1%}; when confident (p<0.2 or >0.8, {sure.mean():.0%} of folds): "
+    print(f"10-fold cross-validated accuracy {acc:.1%}; when confident (p<0.2 or >0.8, {sure.mean():.0%} of folds): "
           f"{np.mean((pred[sure] >= 0.5) == y[sure]) if sure.any() else float('nan'):.1%}")
     for item in sorted({r["item"] for r in good}):
         k = np.array([r["item"] == item for r in good])
         print(f"  {item}: {np.mean((pred[k] >= 0.5) == y[k]):.1%} of {k.sum()}")
     clf = LogisticRegression(C=args.C, max_iter=2000).fit(Z, y)
     model = FoldClassifier({"names": NAMES, "mean": mean.tolist(), "std": std.tolist(), "w": clf.coef_[0].tolist(),
-                            "b": float(clf.intercept_[0]),
-                            "info": {"n": int(len(y)), "loo_accuracy": round(acc, 3), "runs": [r.name for r in args.runs]}})
+                            "b": float(clf.intercept_[0]), "lo": lo.tolist(), "hi": hi.tolist(),
+                            "info": {"n": int(len(y)), "cv_accuracy": round(acc, 3), "runs": [r.name for r in args.runs]}})
     if args.save:
         model.save(MODEL_PATH)
         print(f"saved {MODEL_PATH}")

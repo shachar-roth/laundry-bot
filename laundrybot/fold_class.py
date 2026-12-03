@@ -114,7 +114,7 @@ def _features(m, hm, back):
 
 
 class FoldClassifier:
-    """Logistic regression on fold_features: P(the flap lies on top)."""
+    """Logistic regression on fold_features (clipped to the 5-95% training range): P(the flap lies on top)."""
 
     def __init__(self, data: dict):
         self.names = data["names"]
@@ -122,12 +122,14 @@ class FoldClassifier:
         self.std = np.asarray(data["std"], float)
         self.w = np.asarray(data["w"], float)
         self.b = float(data["b"])
+        self.lo = np.asarray(data.get("lo", [-np.inf] * len(self.names)), float)  # features clipped to the training range
+        self.hi = np.asarray(data.get("hi", [np.inf] * len(self.names)), float)
         self.info = data.get("info", {})
 
     def vector(self, f: dict) -> np.ndarray:
         x = np.array([float(f.get(k, np.nan)) for k in self.names])
         x = np.where(np.isfinite(x), x, self.mean)  # unknown -> average
-        return (x - self.mean) / self.std
+        return (np.clip(x, self.lo, self.hi) - self.mean) / self.std
 
     def __call__(self, f: dict) -> float:
         if not f:
@@ -137,7 +139,7 @@ class FoldClassifier:
 
     def to_dict(self) -> dict:
         return {"names": self.names, "mean": self.mean.tolist(), "std": self.std.tolist(), "w": self.w.tolist(), "b": self.b,
-                "info": self.info}
+                "lo": self.lo.tolist(), "hi": self.hi.tolist(), "info": self.info}
 
     def save(self, path: Path = MODEL_PATH) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=1))
