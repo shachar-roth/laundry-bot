@@ -415,13 +415,78 @@ video `output/videos/rod_fix.mp4`):
   it worse.
 - Pants cuffs gain little: two narrow legs side by side, and the 40 cm rod
   catches both.
-- Next:
-  - Tell on-top from tucked-under before sweeping. The hem of a flap on top
-    shows as a line in the wrist image; a tucked one doesn't. That is a small
-    learned classifier, trained on simulator renders where the answer is known.
-  - A different move for tucked flaps.
-  - Then the closed loop on fresh crumples (`edge-learned-fix` vs
-    `edge-learned-more`, `scripts/compare_spread.py`).
+#### Tucked flaps, and telling the two cases apart
+
+**A move for tucked flaps (`Unpiler.tuck_pull`).** A tucked flap's free edge
+is hidden under the garment, so the rod can't reach it. Instead:
+1. Both robots take the edge on the far side of the garment, away from the
+   fold.
+2. They draw the garment away by twice the flap's length.
+
+The top layer slides over the flap, which floor friction holds in place, so the
+fold rolls back to the flap's end and is gone. The garment ends up flat, just
+moved over; for sorting that doesn't matter. It reuses the two-robot edge grab of
+spreading.
+
+**Which case is it? (`laundrybot/fold_class.py`)** Before fixing a fold, one
+robot holds its wrist camera ~30 cm above it and makes a 4 mm height map. The
+finger is kept out of the way: the camera sits behind it. A small classifier
+reads the height profile across the place where the doubled fabric ends. Real
+fabric shows a sharp hem step for a flap on top and a soft drape over a hidden
+one.
+- Trained on 358 random simulated folds with the answer known
+  (`scripts/train_fold_class.py`, data from `fold_fix_eval.py --random N --dump`).
+- Boosted trees: **74% right** (10-fold cross-validated); 86% on the 43% of
+  folds where it's confident.
+- It is limited by the simulator: the cloth mesh (~3.5 cm between points) can't
+  make a hem sharper than a drape, and both sides of the fabric look the same.
+  Real cameras should do better, from the hem's sharpness and from seeing the
+  garment's inside on a flap folded on top. That needs real images.
+
+**The fix loop (`Unpiler.fix_folds`).** For the biggest missing part:
+1. Take the close look and ask the classifier.
+2. Try the move for the likelier case, the other as fallback: on top → rod over
+   the lower layer, then tuck pull; tucked → tuck pull, then rod along the floor.
+3. Moves are remembered per garment part. The tuck pull moves the garment, so
+   the fold reappears elsewhere and must not count as new.
+4. A move that raised the estimate by 3+ points is repeated; one that can't
+   start hands over at once.
+5. Two moves in a row that made it worse end it.
+
+**Test bed, the same 20 planted folds** (`output/cloud/20261203-205109-fold_fix`,
+which also has a third rotation):
+
+| move choice | flap on top | tucked under | mean |
+|---|---|---|---|
+| rod only (over, then under) | 0.73 -> 0.90 | 0.73 -> 0.76 | 0.83 |
+| tuck pull first, always | 0.73 -> 0.69 | 0.73 -> 0.88 | 0.79 |
+| **close look + classifier** | 0.73 -> **0.88** | 0.73 -> **0.90** | **0.89** |
+
+- Per fold, mean over 3 garment rotations (on top / tucked):
+
+  | fold | start | on top | tucked |
+  |---|---|---|---|
+  | shirt bottom | 0.61 | 0.92 | 0.96 |
+  | towel corner | 0.92 | 1.00 | 0.93 |
+  | towel top | 0.54 | 0.70 | 0.85 |
+  | pants cuffs | 0.74 | 0.82 | 0.85 |
+  | shirt sleeve | 0.86 | 0.83 | 0.84 |
+
+  Shirt sleeves end slightly worse than they started.
+- Videos: `output/videos/fold_fix_moves.mp4` and
+  `output/videos/fold_fix_failure.mp4`.
+  - Moves video: shirt bottom on top with the rod, shirt bottom tucked with the
+    tuck pull, towel top tucked.
+  - Failure video: a shirt sleeve on top, where a tuck pull cost 0.23 before a
+    second one won it back, and a towel top needing three tries.
+- Still weak:
+  - **Sleeves:** a tucked sleeve has no straight edge behind it to pull by,
+    and the tuck pull hurts a sleeve lying on top.
+  - **Pants cuffs on top:** gain only 0.08 (both legs side by side under one rod).
+  - **Towel top on top:** two of three rotations stayed near 0.6 (the rod
+    caught too little of a 50 cm wide flap).
+- The rod sweep is ~3-10x slower to simulate than the rest (cloth contact with
+  a moving body on the GPU), so fix runs need more time.
 
 ### Staying in view
 
