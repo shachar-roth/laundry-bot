@@ -33,9 +33,10 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--strategy", default="edge-learned",
                     choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe",
-                             "edge-learned-fix", "edge-learned-more", "fix-only"],
+                             "edge-learned-fix", "edge-learned-more", "edge-learned-more-fix", "fix-only"],
                     help="-fix: then check against the flat shape and pull out what's still folded; "
                          "-more: the same number of extra tries spent on more spreads (the control for -fix); "
+                         "-more-fix: the extra spreads, then the fold fixes; "
                          "fix-only: no spreading, only the fold fixes (for start states with known folds)")
     ap.add_argument("--probe-model", type=Path, default=None, help="edge-probe: probe scorer file (default: the one in the package)")
     ap.add_argument("--probe-max", type=int, default=None, help="edge-probe: edges to test per spread")
@@ -89,7 +90,10 @@ def main() -> None:
                 log=lambda m: None)
     d.TENSION_SMOOTH, d.TENSION_SLOPE = 3, 150.0  # Newton cloth (see run_unpile_demo.py)
     d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
-    if args.strategy.endswith("-fix"):
+    if args.strategy.endswith("-more-fix"):  # spread longer first, then fix what's left
+        d.SPREAD_STRATEGY, d.FIX_FOLDS = args.strategy[:-9], True
+        d.MAX_SPREADS, d.NO_GAIN_PATIENCE = args.spreads + d.FIX_MAX, d.NO_GAIN_PATIENCE + d.FIX_MAX
+    elif args.strategy.endswith("-fix"):
         d.SPREAD_STRATEGY, d.FIX_FOLDS = args.strategy[:-4], True
     elif args.strategy == "fix-only":
         d.SPREAD_STRATEGY, d.FIX_FOLDS = "edge-learned", True
@@ -189,7 +193,7 @@ def main() -> None:
     VIDEO_EVERY = 0.5  # sim seconds per frame; played at 30 fps = 15x real time
     LABEL = {"edge": "hand rule", "edge-learned": "learned pick", "edge-probe": "test then commit",
              "edge-learned-fix": "learned + fix folds", "edge-learned-more": "learned + more spreads",
-             "fix-only": "rod fix"}.get(args.strategy, args.strategy)
+             "edge-learned-more-fix": "more spreads + fix folds", "fix-only": "rod fix"}.get(args.strategy, args.strategy)
 
     def video_frame(frame):
         img = cv2.resize(draw_overlay(d, frame)[:, :, ::-1], (960, 720), interpolation=cv2.INTER_AREA)
