@@ -483,8 +483,8 @@ which also has a third rotation):
   - **Sleeves:** a tucked sleeve has no straight edge behind it to pull by,
     and the tuck pull hurts a sleeve lying on top.
   - **Pants cuffs on top:** gain only 0.08 (both legs side by side under one rod).
-  - **Towel top on top:** two of three rotations stayed near 0.6 (the rod
-    caught too little of a 50 cm wide flap).
+  - **Towel top on top:** two of three rotations stayed near 0.6 (perhaps
+    because the 40 cm rod is narrower than the 50 cm flap; not checked).
 - The rod sweep is ~3-10x slower to simulate than the rest (cloth contact with
   a moving body on the GPU), so fix runs need more time.
 
