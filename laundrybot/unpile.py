@@ -630,13 +630,18 @@ class Unpiler(Director):
 
     # -------------------------------------------------- what's still folded
     def fix_folds(self, name: str) -> Task:
-        """Compare the garment with its flat shape; smooth out the parts still folded
-        (see garment_check.py) with the rod. The biggest missing part first; each
-        fold gets a sweep over the lower layer (for a flap lying on top) and, if
-        that didn't lay it out, one along the floor (for a flap tucked under):
-        from above the robot can't tell which it is."""
-        tried: list[tuple[np.ndarray, str]] = []
-        last, worse = None, 0  # no undo, so: stop when sweeps keep making it worse
+        """Compare the garment with its flat shape and fix the parts still folded
+        (see garment_check.py), the biggest first.
+
+        From above the robot can't be sure whether a flap lies on top or is tucked
+        under, so it takes a close look and asks the fold classifier, then tries
+        the move for the likelier case (rod sweep / pulling the garment off the
+        flap), and the other one if that didn't lay it out. A move that works is
+        repeated on that part; one that can't start (no room, out of reach) hands
+        over to the next straight away. No undo: after FIX_STOP_WORSE moves in a
+        row that made it look worse, it stops."""
+        tried: dict[str, list[tuple[str, float | None]]] = {}  # garment part -> [(move, estimated gain)]
+        last, worse, pending = None, 0, None  # pending: (part, move) waiting for its gain
         for attempt in range(self.FIX_MAX):
             views = yield from self.observe_items()
             if name not in views:
@@ -647,18 +652,21 @@ class Unpiler(Director):
             self.garment_check = chk
             self.checks.append((name, chk))
             self.log(chk.summary())
+            if pending is not None:
+                gain = chk.coverage - last
+                tried[pending[0]][-1] = (pending[1], gain)
+                worse = worse + 1 if gain < -0.01 else 0
+                pending = None
+            last = chk.coverage
             if chk.coverage >= self.FIX_DONE:
                 return
-            worse = worse + 1 if last is not None and chk.coverage < last - 0.01 else 0
-            last = chk.coverage
             if worse >= self.FIX_STOP_WORSE:
-                self.log(f"{name}: the last {worse} sweeps made it worse - leaving it")
+                self.log(f"{name}: the last {worse} moves made it worse - leaving it")
                 return
             if chk.fit < self.FIX_MIN_FIT:
                 self.log(f"{name}: doesn't match its flat shape well enough ({chk.fit:.0%} inside) to say what's folded")
                 return
-            todo = [m for m in chk.missing if m.area >= self.FIX_MIN_AREA
-                    and len([1 for c, _ in tried if np.linalg.norm(c - m.crease) < 0.08]) < len(self.FIX_MOVES)]
+            todo = [m for m in chk.missing if m.area >= self.FIX_MIN_AREA and self._fix_moves_left(tried.get(m.part, []))]
             if not todo:
                 return
             m = todo[0]
@@ -671,35 +679,56 @@ class Unpiler(Director):
             p_top = self.fold_classifier(feats) if self.fold_classifier is not None and feats else None
             if self.on_fix_decision:
                 self.on_fix_decision(name, v, m, hm, chk, close, feats)
-            done_moves = [mv for c, mv in tried if np.linalg.norm(c - m.crease) < 0.08]
-            move = next(mv for mv in self.fix_order(p_top) if mv not in done_moves)
-            tried.append((m.crease, move))
-            area0 = v.area
-            entry = {"strategy": "fix", "mode": move, "part": m.part, "est_coverage": round(chk.coverage, 3),
-                     "fit": round(chk.fit, 3), "missing_m2": round(m.area, 4), "depth": round(m.depth, 3), "attempt": attempt + 1,
-                     "p_on_top": None if p_top is None else round(float(p_top), 3)}
-            if move == "tuck":
-                done = yield from self.tuck_pull(name, v, m, hm, entry)
-            else:
-                done = yield from self.rod_sweep(name, v, m, hm, move.split("-")[1], entry)
-            entry["done"] = bool(done)
-            self.spread_log.append(entry)
-            views = yield from self.observe_items()
-            if self.on_spread:
-                self.on_spread(name)
-            area = views[name].area if name in views else 0.0
-            self.history[name].append(area)
-            self.log(f"{name}: {move} on the {m.part}: visible area {area0:.3f} -> {area:.3f} m^2")
+            history = tried.setdefault(m.part, [])
+            for move in self._fix_moves_left(history, p_top):
+                area0 = v.area
+                entry = {"strategy": "fix", "mode": move, "part": m.part, "est_coverage": round(chk.coverage, 3),
+                         "fit": round(chk.fit, 3), "missing_m2": round(m.area, 4), "depth": round(m.depth, 3),
+                         "attempt": attempt + 1, "p_on_top": None if p_top is None else round(float(p_top), 3)}
+                if move == "tuck":
+                    done = yield from self.tuck_pull(name, v, m, hm, entry)
+                else:
+                    done = yield from self.rod_sweep(name, v, m, hm, move.split("-")[1], entry)
+                entry["done"] = bool(done)
+                self.spread_log.append(entry)
+                history.append((move, None))
+                views = yield from self.observe_items()
+                if self.on_spread:
+                    self.on_spread(name)
+                area = views[name].area if name in views else 0.0
+                self.history[name].append(area)
+                self.log(f"{name}: {move} on the {m.part}" + ("" if done else " couldn't start") +
+                         f": visible area {area0:.3f} -> {area:.3f} m^2")
+                if done:
+                    pending = (m.part, move)
+                    break
+                history[-1] = (move, 0.0)  # couldn't start: don't try it here again, go on to the next move
 
-    # fix moves, in the order tried on one fold when it's unknown how it lies:
-    # rod sweeps (a flap on top: "rod-over"), pulling the garment off a tucked flap ("tuck")
-    FIX_MOVES = ("rod-over", "tuck", "rod-under")
+    # fix moves for one fold, by the likelier case: rod sweep over the lower layer for a flap
+    # on top, pulling the garment off the flap for a tucked one (each the other's fallback)
+    FIX_MOVES = ("rod-over", "tuck")
+    FIX_MOVES_TUCKED = ("tuck", "rod-under")
+    FIX_REPEAT_GAIN = 0.03  # a move that raised the estimated coverage this much is tried again
+    FIX_REPEAT_MAX = 3
 
     def fix_order(self, p_top: float | None) -> tuple:
         """Moves for one fold, by the classifier's belief that the flap lies on top."""
         if p_top is None:
             return self.FIX_MOVES
-        return ("rod-over", "rod-under", "tuck") if p_top >= 0.5 else ("tuck", "rod-under", "rod-over")
+        return self.FIX_MOVES if p_top >= 0.5 else self.FIX_MOVES_TUCKED
+
+    def _fix_moves_left(self, history: list, p_top: float | None = None) -> list[str]:
+        """Moves still worth trying on a part: the last one again if it worked, else untried ones."""
+        if history and history[-1][1] is not None and history[-1][1] >= self.FIX_REPEAT_GAIN \
+                and sum(1 for mv, _ in history if mv == history[-1][0]) < self.FIX_REPEAT_MAX:
+            return [history[-1][0]]
+        done = {mv for mv, _ in history}
+        order = self.fix_order(p_top) if p_top is not None or not history else self._order_used(history)
+        return [mv for mv in order if mv not in done]
+
+    def _order_used(self, history: list) -> tuple:
+        """The order this part was being fixed in (its first move tells which)."""
+        return self.FIX_MOVES_TUCKED if history[0][0] in self.FIX_MOVES_TUCKED[:1] else self.FIX_MOVES
 
     FOLD_LOOK = True  # take a close look at each fold before fixing it (for the fold classifier)
     FOLD_LOOK_R, FOLD_LOOK_Z = 0.24, 0.18  # robot stands this far from the spot; fingertip height (camera ~0.3 m up)
@@ -745,6 +774,8 @@ class Unpiler(Director):
         return hm
 
     TUCK_MIN_BEHIND = 0.05  # the edge grabbed must be at least this far behind the flap's hidden edge
+    TUCK_MIN_ALIGN = 0.7  # ... and face the fold within ~45 degrees
+    TUCK_MAX_FLAP = 0.25  # longest flap assumed (pull = twice that + 5 cm)
 
     def tuck_pull(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
         """Unfold a flap tucked underneath by pulling the garment off it.
@@ -755,8 +786,8 @@ class Unpiler(Director):
         rolls back to the flap's end and is gone. The garment ends up flat, moved
         over."""
         u, c = m.direction, m.crease
-        seen_back, seen = self.doubled_extent(v, m, hm, 0.5)
-        back = max(seen_back, min(m.depth, 0.4))
+        seen_back, seen = self.doubled_extent(v, m, hm, self.TUCK_MAX_FLAP)
+        back = min(max(seen_back, m.depth), self.TUCK_MAX_FLAP)
         entry.update(back=round(back, 3), seen_back=round(seen_back, 3), doubled_seen=seen)
         home = self.spots[self.spot_of[name]] if name in self.spot_of else self.work_centre
         best = None
@@ -764,7 +795,7 @@ class Unpiler(Director):
             g = np.asarray(cand["grabs"])
             behind = float(np.min((c - g) @ u))  # how far behind the fold line, along -u
             align = float(cand["n"] @ u)  # n points from the edge into the garment: want it toward the fold
-            if align < 0.85 or behind < back + self.TUCK_MIN_BEHIND:
+            if align < self.TUCK_MIN_ALIGN or behind < back + self.TUCK_MIN_BEHIND:
                 continue
             score = align + 0.5 * behind
             if best is None or score > best[0]:
@@ -786,7 +817,7 @@ class Unpiler(Director):
 
     # rod bottom above the floor, in fabric layers: "over" slides on the lower layer, under a
     # flap folded on top; "under" slides along the floor, under a flap tucked beneath
-    ROD_LEVELS = {"over": 1.0, "under": 0.5}
+    ROD_LEVELS = {"over": 1.2, "under": 0.5}  # "over": 1.6 mm clear of the lower layer, still meets the flap's edge
     ROD_THICK = ROD_SIZE[2]
     LAYER = 0.008  # one layer of fabric (the wrist height map's step at a fold)
     ROD_SPEED = 0.05
