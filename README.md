@@ -551,47 +551,61 @@ the fold classifier, so the fix loop knows exactly what is folded and which
 side. On the 10 planted test folds it gets part, crease direction and side
 right every time.
 
-Each crumple was run twice on the same machine from the same start, with and
-without the oracle (`edge-learned-more-fix` vs `edge-learned-more-fix-oracle`).
-Results so far: 23 of 36 garments in (seeds 302-307 and 310-311; runs
-`output/cloud/20261204-<id>-spread_eval` with id 085323, 085426, 085436, 085446).
-- **Whole run:** +0.035 (-0.06 .. +0.14), 9 garments better and 13 worse.
-  Not significant: the spreading stage before the fixes dominates the noise.
+Each of the 36 crumples (seeds 300-311) was run twice on the same machine
+from the same start, with and without the oracle (`edge-learned-more-fix` vs
+`edge-learned-more-fix-oracle`).
+
+```bash
+python scripts/oracle_report.py output/cloud/20261204-{085244,085315,085323,085426,085436,085446,112929,113224,113336,123522}-spread_eval
+```
+
+- **Whole run:** 0.739 -> 0.771, +0.032 (-0.04 .. +0.11), 17 garments better
+  and 18 worse. Not significant: the spreading stage before the fixes
+  dominates the noise.
+  - towels +0.109, shirts +0.059, pants -0.071 (12 each).
 - **The fix stage alone** (true coverage before and after each fix move):
 
   | | normal | with oracle |
   |---|---|---|
-  | gain per garment | +0.022 | +0.049 |
-  | gain per garment that got a fix | +0.036 | +0.071 |
-  | coverage when fixing starts | 0.61 | 0.59 |
+  | gain per garment | +0.024 | +0.044 |
+  | gain per garment that got a fix | +0.039 (22 of 36) | +0.069 (23 of 36) |
+  | coverage when fixing starts | 0.68 | 0.62 |
 
-  So perfect recognition doubles what the fixes gain. That is still only
-  ~0.07 of the ~0.4 missing.
-- **What's missing when fixing starts** (oracle, 23 garments): 0.31 of the
-  flat shape.
-  - About half (0.16) is cleanly folded-over flaps. Pants: 0.25 of 0.38;
-    shirts: 0.13 of 0.28; towels: 0.09 of 0.27.
-  - The other half is bunched or crumpled fabric that isn't flipped over.
-    No fold move targets it; only spreading does.
-  - After the oracle fix stage, 0.14 is still folded. **With perfect
-    knowledge the moves cleared only ~1/8 of the folded area**, and almost
-    none on pants (0.25 -> 0.24).
+  So perfect recognition nearly doubles what the fixes gain. That is still
+  only ~0.07 of the ~0.3-0.4 missing.
+- **What's missing when fixing starts** (oracle runs): 0.27 of the flat shape.
+  - Half (0.14) is cleanly folded-over flaps. Pants: 0.24 of 0.39;
+    shirts: 0.11 of 0.23; towels: 0.06 of 0.20.
+  - The other half (0.14) is bunched or crumpled fabric that isn't flipped
+    over. No fold move targets it; only spreading does.
+  - After the oracle fix stage, 0.12 is still folded. **With perfect
+    knowledge the moves cleared only ~1/7 of the folded area.** Towels went
+    0.06 -> 0.03, shirts 0.11 -> 0.09, pants 0.24 -> 0.23 (almost nothing).
 - **Why the oracle fix stages stopped:**
-  - 9: every move was tried on the known folds and they stayed (e.g. a shirt
-    with 1821 cm^2 of its body folded, pants with a 1220 cm^2 leg fold);
+  - 15: every move was tried on the known folds and they stayed (e.g. a
+    shirt with 1821 cm^2 of its body folded, pants with a 1220 cm^2 leg fold);
   - 4: hit the 6-move limit with folds left;
-  - 3: two moves in a row made it worse;
-  - 7: nothing (or only < 100 cm^2) left folded.
+  - 4: two moves in a row made it worse;
+  - 13: nothing (or only < 100 cm^2) left folded.
 - **Each move with the true side known** (mean true gain):
-  - flap on top, rod over: +0.027 (24 moves). By flap size: +0.066 under
-    300 cm^2, +0.030 for 300-800 cm^2, -0.003 for 800 cm^2 and over. The rod
-    sweep works on small flaps and fails on big ones.
-  - flap tucked, tuck pull: **+0.086** (8). The best move.
-  - the fallbacks hurt: tuck pull on a flap on top -0.014 (6); rod along
-    the floor on a tucked flap -0.026 (9).
+  - flap tucked, tuck pull: **+0.077** (11). The best move, though 15 more
+    tuck pulls couldn't start: no straight far edge to take.
+  - flap on top, rod over: +0.033 (30). By flap size: +0.050 under
+    300 cm^2, +0.048 for 300-800 cm^2, -0.003 for 800 cm^2 and over. The rod
+    sweep works on small and medium flaps and fails on big ones.
+  - the fallbacks hurt: tuck pull on a flap on top -0.015 (10); rod along
+    the floor on a tucked flap -0.019 (13).
+- **A bug the oracle runs found:** the rod's reach check kept its 5 mm margin
+  only on the outside. A rod position just inside the arm's inner limit
+  passed, then failed mid-move and ended the trial (three oracle trials).
+  Fixed: both margins are checked, and a sweep the arm can't make puts the
+  rod back and counts as not started.
+- Three of the first machines ran 2-5x slower than the rest, and two hit
+  their time limit; their garments were rerun. Cause unknown (not the driver
+  version: another machine on the same one ran normally).
 
 **Answer: on crumples the moves are the bigger limit, not recognition.**
-Better recognition is worth about +0.03 in the fix stage. The larger losses:
+Better recognition is worth about +0.02 per garment in the fix stage. The larger losses:
 - the rod sweep can't lay back big flaps (the rod is 40 cm wide, reaches
   44 cm, and the flaps here are often 30+ cm deep; why it fails isn't checked);
 - pants folds barely move with any of the moves;
