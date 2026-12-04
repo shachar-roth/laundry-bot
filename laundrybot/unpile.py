@@ -832,7 +832,8 @@ class Unpiler(Director):
         """Can the arm hold the rod level at reach r, both at height z and hovering above?"""
         try:
             for zz in (z, self.HOVER_Z):
-                arm_ik(self.g, r + 0.005, zz, HAND_DOWN + ROD_GRIP_TILT)
+                for rr in (r - 0.005, r + 0.005):  # with a margin on both sides: the reach has an inner limit too
+                    arm_ik(self.g, rr, zz, HAND_DOWN + ROD_GRIP_TILT)
             return True
         except Unreachable:
             return False
@@ -899,9 +900,18 @@ class Unpiler(Director):
         if not self.rod_reach(r, rod_z):
             r = float(np.clip(r, self.ROD_REACH[0], self.ROD_REACH[1]))
         rs.status = "rod sweep"
-        yield from self.move_arm(rs, rs.tip[0], self.HOVER_Z, speed=0.15)
-        yield from self.move_arm(rs, r, self.HOVER_Z, speed=0.15, tilt=ROD_GRIP_TILT)
-        yield from self.move_arm(rs, r, rod_z, speed=0.02, tilt=ROD_GRIP_TILT)
+        try:
+            yield from self.move_arm(rs, rs.tip[0], self.HOVER_Z, speed=0.15)
+            yield from self.move_arm(rs, r, self.HOVER_Z, speed=0.15, tilt=ROD_GRIP_TILT)
+            yield from self.move_arm(rs, r, rod_z, speed=0.02, tilt=ROD_GRIP_TILT)
+        except Unreachable as e:  # can't hold the rod level there: put it back, the move didn't start
+            self.log(f"{name}: can't hold the rod there ({e})")
+            yield from self.move_arm(rs, *self.HOME_TIP)
+            rs.driver.hold_tool(None)
+            yield from self.wait(self.TOOL_TIME)
+            rs.status = "idle"
+            self.fold_line, self.keypoints = None, {}
+            return False
         dist = min(room, length)
         q0, yaw = self.pose(rs).xy.copy(), self.pose(rs).yaw
         T = max(3.0, dist / self.ROD_SPEED)
