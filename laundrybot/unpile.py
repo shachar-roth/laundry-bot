@@ -80,6 +80,7 @@ class Unpiler(Director):
         self.checks: list = []  # every flat-shape check: (name, GarmentCheck)
         self.fold_classifier = None  # fold features -> P(flap lies on top); see fold_class.py
         self.fold_looks: list = []  # (name, fine HeightMap) of each close look at a fold
+        self.fold_oracle = None  # evaluation only: name -> GarmentCheck from the simulator's truth (eval/oracle.py)
         self.on_fix_decision = None  # callback(name, view, missing part, height map, check), for collecting data
         self.scorer: EdgeScorer | None = None
         self.edge_net: EdgeNet | None = None
@@ -648,7 +649,7 @@ class Unpiler(Director):
                 return
             v = self.focus(name)
             self.phase = f"{name}: checking against its flat shape"
-            chk = garment_check.check(name, v.piece_outlines or [v.outline])
+            chk = self.fold_oracle(name) if self.fold_oracle else garment_check.check(name, v.piece_outlines or [v.outline])
             self.garment_check = chk
             self.checks.append((name, chk))
             self.log(chk.summary())
@@ -674,9 +675,11 @@ class Unpiler(Director):
             v = self.focus(name)
             seen_back, _ = self.doubled_extent(v, m, hm, 0.4)
             back = max(seen_back, min(m.depth, 0.3))
-            close = (yield from self.look_at_fold(name, m, back)) if self.FOLD_LOOK else None
+            known = m.on_top is not None  # the oracle knows the side: no need to look
+            close = (yield from self.look_at_fold(name, m, back)) if self.FOLD_LOOK and not known else None
             feats = fold_features(v, m, close, back) if close is not None else {}
-            p_top = self.fold_classifier(feats) if self.fold_classifier is not None and feats else None
+            p_top = float(m.on_top) if known else \
+                self.fold_classifier(feats) if self.fold_classifier is not None and feats else None
             if self.on_fix_decision:
                 self.on_fix_decision(name, v, m, hm, chk, close, feats)
             history = tried.setdefault(m.part, [])

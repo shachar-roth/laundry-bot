@@ -33,11 +33,13 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--strategy", default="edge-learned",
                     choices=["diagonal", "edge", "edge-learned", "edge-explore", "edge-net", "edge-probe",
-                             "edge-learned-fix", "edge-learned-more", "edge-learned-more-fix", "fix-only"],
+                             "edge-learned-fix", "edge-learned-more", "edge-learned-more-fix", "fix-only",
+                             "edge-learned-fix-oracle", "edge-learned-more-fix-oracle", "fix-only-oracle"],
                     help="-fix: then check against the flat shape and pull out what's still folded; "
                          "-more: the same number of extra tries spent on more spreads (the control for -fix); "
                          "-more-fix: the extra spreads, then the fold fixes; "
-                         "fix-only: no spreading, only the fold fixes (for start states with known folds)")
+                         "fix-only: no spreading, only the fold fixes (for start states with known folds); "
+                         "-oracle: the fold fixes told what is folded, and which side, by the simulator (eval/oracle.py)")
     ap.add_argument("--probe-model", type=Path, default=None, help="edge-probe: probe scorer file (default: the one in the package)")
     ap.add_argument("--probe-max", type=int, default=None, help="edge-probe: edges to test per spread")
     ap.add_argument("--probe-commit", type=float, default=None, help="edge-probe: commit threshold")
@@ -89,16 +91,17 @@ def main() -> None:
     d = Unpiler(camera.K, spec.floor_markers, world.robots, spec.geometry, {args.item: HUE_RANGES[args.item]}, [CRUMPLE_CENTRE],
                 log=lambda m: None)
     d.TENSION_SMOOTH, d.TENSION_SLOPE = 3, 150.0  # Newton cloth (see run_unpile_demo.py)
-    d.SPREAD_STRATEGY, d.MAX_SPREADS = args.strategy, args.spreads
-    if args.strategy.endswith("-more-fix"):  # spread longer first, then fix what's left
-        d.SPREAD_STRATEGY, d.FIX_FOLDS = args.strategy[:-9], True
+    strategy = args.strategy[:-len("-oracle")] if args.strategy.endswith("-oracle") else args.strategy
+    d.SPREAD_STRATEGY, d.MAX_SPREADS = strategy, args.spreads
+    if strategy.endswith("-more-fix"):  # spread longer first, then fix what's left
+        d.SPREAD_STRATEGY, d.FIX_FOLDS = strategy[:-9], True
         d.MAX_SPREADS, d.NO_GAIN_PATIENCE = args.spreads + d.FIX_MAX, d.NO_GAIN_PATIENCE + d.FIX_MAX
-    elif args.strategy.endswith("-fix"):
-        d.SPREAD_STRATEGY, d.FIX_FOLDS = args.strategy[:-4], True
-    elif args.strategy == "fix-only":
+    elif strategy.endswith("-fix"):
+        d.SPREAD_STRATEGY, d.FIX_FOLDS = strategy[:-4], True
+    elif strategy == "fix-only":
         d.SPREAD_STRATEGY, d.FIX_FOLDS = "edge-learned", True
-    elif args.strategy.endswith("-more"):  # as many extra attempts as -fix may take, and as much patience
-        d.SPREAD_STRATEGY = args.strategy[:-5]
+    elif strategy.endswith("-more"):  # as many extra attempts as -fix may take, and as much patience
+        d.SPREAD_STRATEGY = strategy[:-5]
         d.MAX_SPREADS, d.NO_GAIN_PATIENCE = args.spreads + d.FIX_MAX, d.NO_GAIN_PATIENCE + d.FIX_MAX
     d.rng = np.random.default_rng(1000 + args.seed * 7 + len(args.item))
     d.FORCE_PICK = args.force_pick
@@ -176,11 +179,16 @@ def main() -> None:
         )
 
     d.on_fix_decision = on_fix_decision
+    if args.strategy.endswith("-oracle"):
+        from .oracle import oracle_check
+
+        g0 = spec.garments[0]
+        d.fold_oracle = lambda name: oracle_check(name, world.vertex_positions(), rest[0], tris[0], g0.centre, g0.yaw, coverage())
 
     def task():
         yield from d._start()
         d.history[args.item] = []
-        if args.strategy == "fix-only":
+        if strategy == "fix-only":
             yield from d.fix_folds(args.item)
         else:
             yield from d.flatten(args.item)
@@ -193,7 +201,9 @@ def main() -> None:
     VIDEO_EVERY = 0.5  # sim seconds per frame; played at 30 fps = 15x real time
     LABEL = {"edge": "hand rule", "edge-learned": "learned pick", "edge-probe": "test then commit",
              "edge-learned-fix": "learned + fix folds", "edge-learned-more": "learned + more spreads",
-             "edge-learned-more-fix": "more spreads + fix folds", "fix-only": "rod fix"}.get(args.strategy, args.strategy)
+             "edge-learned-more-fix": "more spreads + fix folds", "fix-only": "rod fix",
+             "edge-learned-more-fix-oracle": "more spreads + fix folds (oracle)", "edge-learned-fix-oracle": "learned + fix folds (oracle)",
+             "fix-only-oracle": "fold fix (oracle)"}.get(args.strategy, args.strategy)
 
     def video_frame(frame):
         img = cv2.resize(draw_overlay(d, frame)[:, :, ::-1], (960, 720), interpolation=cv2.INTER_AREA)

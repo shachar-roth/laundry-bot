@@ -41,6 +41,7 @@ class MissingPart:
     direction: np.ndarray  # unit vector: pull the fold this way
     depth: float  # how far the missing area reaches from the crease along direction (m)
     crease_ends: tuple = ()  # the two ends of the fold line (world xy)
+    on_top: bool | None = None  # known side of the flap (only from the evaluation oracle; else unknown)
 
 
 @dataclass
