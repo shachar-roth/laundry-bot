@@ -488,6 +488,57 @@ which also has a third rotation):
 - The rod sweep is ~3-10x slower to simulate than the rest (cloth contact with
   a moving body on the GPU), so fix runs need more time.
 
+#### On fresh crumples: more spreads help, fold fixes barely
+
+The same 36 crumpled garments (seeds 300-311, 12 each of shirt, towel, pants),
+each spread from the crumple by four strategies (`spread_run`, 900-1200 sim s):
+
+| strategy | start | final | vs learned pick (95% CI) | better / worse | sim s | spreads |
+|---|---|---|---|---|---|---|
+| learned pick (`edge-learned`) | 0.31 | 0.67 | - | - | 250 | 5.3 |
+| + fix folds (`-fix`) | 0.31 | 0.68 | +0.01 (-0.06 .. +0.09) | 19 / 16 | 317 | 7.2 |
+| + more spreads (`-more`) | 0.31 | 0.75 | **+0.08 (+0.03 .. +0.13)** | 22 / 11 | 581 | 12.1 |
+| + more spreads, then fix folds (`-more-fix`) | 0.31 | 0.77 | **+0.09 (+0.02 .. +0.17)** | 28 / 8 | 619 | 13.4 |
+
+- Against `-more` alone, `-more-fix` is +0.02 (-0.06 .. +0.09): no clear gain.
+- Why the fixes add little here:
+  - A crumple is rarely one clean fold. After spreading, a garment is often
+    only 30-60% laid out, with several overlapping folds.
+  - The fix loop is built for one fold.
+  - Many fixes can't start: 16 of 50 in `-more-fix`.
+  - 21 of 36 garments got no fix at all:
+    - 11 were already ~90%+ laid out;
+    - 10 (9 of them pants) didn't match their flat shape well enough
+      (70-80% inside) to say what was folded. Pants legs splay apart, and
+      the shape match is rigid. **Pants are almost never fixed**: a shape
+      match that lets each leg turn on its own would help them most.
+- Gain per fix that ran in `-more-fix`:
+  - rod over the lower layer: +0.065 (10 fixes);
+  - tuck pull: +0.005 (14);
+  - rod along the floor: -0.003 (10).
+
+  The classifier was trained on clean single folds; on crumples it may be
+  sending the robots to the tuck pull too often (a guess, not checked).
+- Single runs are very noisy. The same garment can end anywhere from 0.36 to
+  1.00 depending on the strategy (towel 300: 0.91 / 0.36 / 1.00 / 0.59).
+- The `-more-fix` trials were settled on other machines, so their start
+  states differ per garment (by up to 0.3 on the GPU), though not on average
+  (0.313 vs 0.309). That adds noise to the pairs but no bias.
+- Next ideas, not tried:
+  - a shape match with jointed legs and sleeves, so pants get checked;
+  - on crumples, fix only with the rod over;
+  - spread until the estimate stops rising before fixing;
+  - train the classifier on dumps from crumples, not planted folds.
+- Runs (`output/cloud/20261203-<id>-spread_eval`): 212158, 212204 and 212210
+  (the first three strategies); 231326, 231329 and 231702 (`-more-fix`).
+- Videos, four strategies side by side (learned / +fix / +more / +more+fix):
+  - `output/videos/crumple_towel_s311.mp4`: 0.38 / 0.58 / 0.56 / 0.95;
+  - `crumple_towel_s310.mp4`: 0.41 / 0.94 / 0.86 / 1.00;
+  - `crumple_shirt_s306.mp4`: 0.73 / 0.93 / 0.83 / 0.96;
+  - `crumple_towel_s305.mp4`: 0.51 / 0.56 / 0.90 / 0.66, where fixes lose;
+  - `crumple_shirt_s304.mp4`: 0.53 / 0.93 / 0.91 / 0.36, where `-more-fix`
+    loses.
+
 ### Staying in view
 
 The floor markers also mark out the robots' work area: robots never plan to
