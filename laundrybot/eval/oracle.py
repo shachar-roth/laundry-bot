@@ -98,6 +98,28 @@ def _robust_fit(src: np.ndarray, dst: np.ndarray, iters: int = 4) -> tuple[np.nd
     return R, t
 
 
+MOVED = 0.04  # m: a point this far from where it belongs is out of place
+
+
+def _out_of_place_region(seed: np.ndarray, off: np.ndarray, tris: np.ndarray) -> np.ndarray:
+    """The points joined (through mesh edges) to `seed` by points out of place:
+    a flap together with the part of it that settled flat next to the crease."""
+    nbr = defaultdict(set)
+    for i, j, k in tris:
+        nbr[i].update((j, k))
+        nbr[j].update((i, k))
+        nbr[k].update((i, j))
+    region = seed.copy()
+    stack = list(np.flatnonzero(seed & off))
+    while stack:
+        v = stack.pop()
+        for w in nbr[v]:
+            if off[w] and not region[w]:
+                region[w] = True
+                stack.append(w)
+    return region
+
+
 TOP_NEAR, TOP_ABOVE = 0.03, 0.004  # m: a point with fabric this close (xy) and this much higher is not on top
 
 
@@ -202,7 +224,9 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
         m = MissingPart(part, flap_area, centre_xy, crease, u, depth, ends, on_top)
         flap = np.zeros(len(P), bool)
         flap[fv] = True
-        m.hints = {"xy": P[:, :2].copy(), "goal": goal_all, "goal_all": goal_all, "top": top, "edge": edge,
+        off = np.linalg.norm(goal_all - P[:, :2], axis=1) > MOVED
+        m.hints = {"xy": P[:, :2].copy(), "goal": goal_all, "goal_all": goal_all,
+                   "moved": _out_of_place_region(flap, off, tris), "top": top, "edge": edge,
                    "flap": flap, "body": is_body & ~flap, "rest": local}
         missing.append(m)
     missing.sort(key=lambda m: -m.area)

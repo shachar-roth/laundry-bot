@@ -907,7 +907,8 @@ class Unpiler(Director):
             self.log(f"{name}: peel needs the oracle's picture")
             return False
         h = m.hints
-        return (yield from self._carry_points(name, m, h["flap"] & h["top"], h["goal"], entry, f"peeling the {m.part} back", robots))
+        region = h.get("moved", h["flap"])  # the flap and what's out of place with it
+        return (yield from self._carry_points(name, m, region & h["top"], h["goal"], entry, f"peeling the {m.part} back", robots))
 
     def peel_one(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
         return (yield from self.peel(name, v, m, hm, entry, robots=1))
