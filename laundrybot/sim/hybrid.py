@@ -11,6 +11,8 @@ cloth anyway); a fingertip only affects the cloth it is holding.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from .world import SimRobot, SimWorld
@@ -59,6 +61,9 @@ class HybridRobot(SimRobot):
             return  # the hand is busy with the tool
         if closed and not self._closed:
             idx, tip, verts = self._pinch_selection(depth)
+            if os.environ.get("LB_DEBUG_PINCH"):
+                print(f"[pinch] {self.name} tip z {tip[2]:.4f} depth {depth} took {len(idx)} points, z "
+                      f"{verts[idx, 2].min(initial=0):.4f}..{verts[idx, 2].max(initial=0):.4f}, ids {sorted(idx.tolist())[:20]}", flush=True)
             self._grip_offsets = verts[idx] - tip  # keep each point where it was relative to the tip
             cloth.hold(self.name, idx, verts[idx])
         elif not closed:
