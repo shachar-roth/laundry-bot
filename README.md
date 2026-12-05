@@ -617,6 +617,83 @@ Next, in order:
 2. no fallback move that is known to hurt (knowing the side, skip it);
 3. more spreading for the bunched half.
 
+#### The move lab: finding moves that work, recognition aside
+
+The oracle run said the moves are the bigger limit. So: find moves that
+physically lay out every kind of fold, given perfect recognition, before
+worrying about recognising anything. `scripts/move_lab.py` tries every move
+from the very same saved state, told everything by the simulator's oracle
+(what is folded, which side, where every point of the garment belongs), and
+records the true gain. A trial runs one move, repeated while it helps, up to
+3 moves.
+
+States (45 with a fold): planted folds - the 10 standard ones and 24 random
+ones (any direction, 8-24 cm deep, on top or tucked) - and real crumples,
+spread normally first (edge-learned-more) and taken as the spreading left
+them (crumple seeds 300-307; 9 of the 24 crumples spread to 98-100% on their
+own, nothing to fix).
+
+New moves (`laundrybot/unpile.py`, oracle-driven for now):
+- **peel**: unfold a flap the way it was folded, backwards - pinch its
+  far points (top layer only) and lay them back where they belong across the
+  crease, with the fold primitive (`plan_fold` + `carry`); two robots, or one
+  if there's no room for two. **peel1**: one robot, the single farthest point.
+- **place**: the same, for the most misplaced fabric on top anywhere (fit to
+  the whole garment), fold or not.
+- **tuck-any**: the tuck pull from any two body points instead of a
+  straight edge.
+
+```bash
+python scripts/cloud/runpod_launch.py run move_lab --gpus batch --args "--random 12 --first 0 --workers auto --fix-max 3" --max-minutes 180
+python scripts/cloud/runpod_launch.py run move_lab --gpus batch --args "--crumples 300 301 --workers auto --fix-max 3" --max-minutes 210
+python scripts/move_lab_report.py output/cloud/<the lab runs>      # output/move_lab/round2_report.md
+python scripts/plot_fold_state.py --item shirt --seed 0 out.png <state.npz> ...   # layers, grabs and places drawn
+```
+
+Results (7 machines, ~$4 in all including the false starts below):
+
+| | planted folds (30) | crumples (15) |
+|---|---|---|
+| rod over (existing) | +0.078, worse in 8 | -0.004, worse in 5 of 11 |
+| tuck pull (existing) | +0.044 | -0.015 |
+| **peel** | **+0.189, never worse** (24) | **+0.177** (9) |
+| peel1 | +0.168, never worse | +0.099 |
+| **place** | +0.181, never worse | **+0.172** (12) |
+| tuck-any | -0.019 | +0.030 |
+| best move per state | +0.223; 86% of the folded area unfolded, coverage 0.96 | +0.187; 66% unfolded, coverage 0.78 |
+
+- **Flaps on top are solved**, any size: carrying the flap's far points back
+  where they belong takes a 1000 cm^2 towel flap from 0.57 to 1.00 in one
+  move, a shirt sleeve from 0.84 to 0.97, a crumpled shirt's big flap +0.51.
+  The rod only works on clean planted towel folds.
+- **Tucked flaps are not**: the best is still the existing tuck pull / rod
+  under on planted folds (+0.19 / +0.45 on towels), and on crumples nothing
+  works reliably. 3 of the 4 states no move helped are tucked flaps on
+  crumples (pants seat, shirt bottom, towel corner): pulling the body drags
+  the tucked flap with it and shears the garment.
+- What's missing on crumples after the best move is mostly bunched fabric,
+  not folds.
+
+Bugs the lab found on the way (each made a move look bad that wasn't):
+- the "top layer" pinch took 12 mm, but a fold's two layers lie 8 mm apart
+  in the sim: it held both and dragged the whole garment. The lab moves pinch
+  4 mm (`pick(depth=...)`).
+- planted folds aren't always stable: a strip along a sleeve flipped the
+  whole sleeve over by itself in the first second (-0.2 charged to every
+  move). The lab lets the cloth settle 10 s before measuring the start.
+- a garment lying face down is the mirror image of its flat layout; the
+  oracle's fit only rotated, so every goal was 0.3-0.5 m off. It now fits the
+  mirrored layout.
+- after settling, part of a flap next to its crease lies flat and stops
+  counting as flipped; the flap is now everything out of place joined to the
+  flipped part.
+- a curled-up sleeve end: the fingertip came down beside it and pinched the
+  body below (-0.58). Grabs are now the middle of a flat top-layer triangle.
+
+Next: a move for tucked flaps on crumpled garments (the one situation left
+without one), then recognition: telling which points are where well enough
+to drive peel / place from the cameras.
+
 ### Staying in view
 
 The floor markers also mark out the robots' work area: robots never plan to
