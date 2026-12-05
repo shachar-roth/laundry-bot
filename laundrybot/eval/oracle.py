@@ -23,8 +23,10 @@ For the move lab (finding moves that work, recognition aside) each flap also
 carries `hints`: every mesh point's position now, where it belongs, whether it
 lies on the top layer (a pinch would take it), whether it is on the garment's
 edge, and which points are the flap's and which the body's. Where a point
-belongs: for the flap, the rigid fit of the body fabric next to the crease
-(the flap is hinged there); for everything, the fit of the whole body.
+belongs: a robust rigid fit of the body fabric (fitted again without what
+lies out of place, e.g. the part of a flap that settled flat next to its
+crease and no longer counts as flipped). The flap's direction (where to unfold
+it toward) is the mean way its points have to move.
 """
 from __future__ import annotations
 
@@ -82,8 +84,21 @@ def _fit(src: np.ndarray, dst: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return R, dm - R @ sm
 
 
+def _robust_fit(src: np.ndarray, dst: np.ndarray, iters: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    """_fit, again and again without the points that lie far from where the fit puts them."""
+    keep = np.ones(len(src), bool)
+    R, t = _fit(src, dst)
+    for _ in range(iters):
+        res = np.linalg.norm(src @ R.T + t - dst, axis=1)
+        new = res < max(0.04, 2.5 * float(np.median(res[keep])))
+        if new.sum() < 3 or (new == keep).all():
+            break
+        keep = new
+        R, t = _fit(src[keep], dst[keep])
+    return R, t
+
+
 TOP_NEAR, TOP_ABOVE = 0.03, 0.004  # m: a point with fabric this close (xy) and this much higher is not on top
-CREASE_FIT = 0.15  # m: body fabric this close to the crease (laid flat) fixes where the flap belongs
 
 
 def _mesh_hints(P: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -132,9 +147,10 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
     is_body[body_v] = True
     is_body &= ~flap_any
     if len(body_v) >= 3:
-        Rg, tg = _fit(local[body_v], P[body_v, :2])
+        Rg, tg = _robust_fit(local[body_v], P[body_v, :2])
         goal_all = local @ Rg.T + tg
     else:
+        Rg, tg = None, None
         goal_all = P[:, :2].copy()
     missing = []
     for comp in _components(flipped, tris):
@@ -167,6 +183,10 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
             d = crease - fxy.mean(axis=0)
             u = d / max(float(np.linalg.norm(d)), 1e-9)
             along = np.array([-u[1], u[0]])
+        move = (goal_all[fv] - fxy).mean(axis=0)  # the way the flap has to go, from where it belongs
+        if np.linalg.norm(move) > 0.03:
+            u = move / np.linalg.norm(move)
+            along = np.array([-u[1], u[0]])
         depth = float(max(np.max((crease - fxy) @ u), 0.02))
         ends = (cxy[int(np.argmin(cxy @ along))], cxy[int(np.argmax(cxy @ along))])
         centre_xy = crease + u * 0.5 * depth  # where the flap belongs, laid out
@@ -180,26 +200,16 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
         names = part_of(item, local[fv])
         part = max(set(names), key=names.count)
         m = MissingPart(part, flap_area, centre_xy, crease, u, depth, ends, on_top)
-        # where the flap belongs: hinged on the body fabric next to its crease
-        dl = np.min(np.linalg.norm(local[body_v, None] - local[None, cv], axis=2), axis=1)
-        near_c = body_v[dl < CREASE_FIT]
-        goal = goal_all.copy()
-        if len(near_c) >= 3:
-            R, t = _fit(local[near_c], P[near_c, :2])
-            goal[fv] = local[fv] @ R.T + t
         flap = np.zeros(len(P), bool)
         flap[fv] = True
-        m.hints = {"xy": P[:, :2].copy(), "goal": goal, "goal_all": goal_all, "top": top, "edge": edge,
+        m.hints = {"xy": P[:, :2].copy(), "goal": goal_all, "goal_all": goal_all, "top": top, "edge": edge,
                    "flap": flap, "body": is_body & ~flap, "rest": local}
         missing.append(m)
     missing.sort(key=lambda m: -m.area)
     # where the flat garment lies now (for drawing): the rigid fit of its body vertices
-    src, dst = local[body_v], P[body_v, :2]
-    if len(src) >= 3:
-        sm, dm = src.mean(axis=0), dst.mean(axis=0)
-        H = (src - sm).T @ (dst - dm)
-        yaw_now = math.atan2(H[0, 1] - H[1, 0], H[0, 0] + H[1, 1])
-        origin = dm - _rot(yaw_now) @ sm
+    if Rg is not None:
+        yaw_now = math.atan2(Rg[1, 0], Rg[0, 0])
+        origin = tg
     else:
         yaw_now, origin = float(yaw), np.asarray(centre, float)
     template = profile_outline(item) @ _rot(yaw_now).T + origin
