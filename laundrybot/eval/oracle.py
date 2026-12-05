@@ -23,7 +23,8 @@ For the move lab (finding moves that work, recognition aside) each flap also
 carries `hints`: every mesh point's position now, where it belongs, whether it
 lies on the top layer (a pinch would take it), whether it is on the garment's
 edge, and which points are the flap's and which the body's. Where a point
-belongs: a robust rigid fit of the body fabric (fitted again without what
+belongs: a robust rigid fit of the body fabric (mirrored if the garment lies
+face down) (fitted again without what
 lies out of place, e.g. the part of a flap that settled flat next to its
 crease and no longer counts as flipped). The flap's direction (where to unfold
 it toward) is the mean way its points have to move.
@@ -168,9 +169,11 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
     is_body = np.zeros(len(P), bool)
     is_body[body_v] = True
     is_body &= ~flap_any
+    # a garment lying face down is the mirror image of its flat layout: fit the mirrored layout
+    mirror = np.array([1.0, 1.0]) if body_up else np.array([1.0, -1.0])
     if len(body_v) >= 3:
-        Rg, tg = _robust_fit(local[body_v], P[body_v, :2])
-        goal_all = local @ Rg.T + tg
+        Rg, tg = _robust_fit(local[body_v] * mirror, P[body_v, :2])
+        goal_all = (local * mirror) @ Rg.T + tg
     else:
         Rg, tg = None, None
         goal_all = P[:, :2].copy()
@@ -236,5 +239,5 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
         origin = tg
     else:
         yaw_now, origin = float(yaw), np.asarray(centre, float)
-    template = profile_outline(item) @ _rot(yaw_now).T + origin
+    template = (profile_outline(item) * mirror) @ _rot(yaw_now).T + origin
     return GarmentCheck(item, float(coverage), 1.0, 1.0, origin, float(yaw_now), template, missing)
