@@ -18,6 +18,13 @@ recognition problem, what's left is the moves.
 
 Bunched or crumpled fabric that isn't flipped over is not a fold: the oracle
 reports nothing for it, as there is no fold to fix.
+
+For the move lab (finding moves that work, recognition aside) each flap also
+carries `hints`: every mesh point's position now, where it belongs, whether it
+lies on the top layer (a pinch would take it), whether it is on the garment's
+edge, and which points are the flap's and which the body's. Where a point
+belongs: for the flap, the rigid fit of the body fabric next to the crease
+(the flap is hinged there); for everything, the fit of the whole body.
 """
 from __future__ import annotations
 
@@ -67,6 +74,33 @@ def _components(tri_ids: np.ndarray, tris: np.ndarray) -> list[np.ndarray]:
     return out
 
 
+def _fit(src: np.ndarray, dst: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rigid 2D fit (rotation, translation) taking src onto dst."""
+    sm, dm = src.mean(axis=0), dst.mean(axis=0)
+    H = (src - sm).T @ (dst - dm)
+    R = _rot(math.atan2(H[0, 1] - H[1, 0], H[0, 0] + H[1, 1]))
+    return R, dm - R @ sm
+
+
+TOP_NEAR, TOP_ABOVE = 0.03, 0.004  # m: a point with fabric this close (xy) and this much higher is not on top
+CREASE_FIT = 0.15  # m: body fabric this close to the crease (laid flat) fixes where the flap belongs
+
+
+def _mesh_hints(P: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(on the top layer, on the garment's edge) for every mesh point."""
+    d = np.linalg.norm(P[:, None, :2] - P[None, :, :2], axis=2)
+    higher = (d < TOP_NEAR) & (P[None, :, 2] > P[:, None, 2] + TOP_ABOVE)
+    count = defaultdict(int)
+    for i, j, k in tris:
+        for e in ((i, j), (j, k), (k, i)):
+            count[tuple(sorted(e))] += 1
+    edge = np.zeros(len(P), bool)
+    for e, c in count.items():
+        if c == 1:
+            edge[list(e)] = True
+    return ~higher.any(axis=1), edge
+
+
 def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, centre, yaw: float,
                  coverage: float, min_area: float = 0.005) -> GarmentCheck:
     """P: current vertex positions (N x 3), rest: the flat garment's (N x 3, laid out at centre, yaw)."""
@@ -91,6 +125,17 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
             edge_tris[tuple(sorted(e))].append(t)
     body_v = np.unique(tris[body].ravel())
     body_xy, body_z = P[body_v, :2], P[body_v, 2]
+    top, edge = _mesh_hints(P, tris)
+    flap_any = np.zeros(len(P), bool)
+    flap_any[np.unique(tris[flipped].ravel())] = True
+    is_body = np.zeros(len(P), bool)
+    is_body[body_v] = True
+    is_body &= ~flap_any
+    if len(body_v) >= 3:
+        Rg, tg = _fit(local[body_v], P[body_v, :2])
+        goal_all = local @ Rg.T + tg
+    else:
+        goal_all = P[:, :2].copy()
     missing = []
     for comp in _components(flipped, tris):
         flap_area = float(area[comp].sum())
@@ -135,6 +180,17 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
         names = part_of(item, local[fv])
         part = max(set(names), key=names.count)
         m = MissingPart(part, flap_area, centre_xy, crease, u, depth, ends, on_top)
+        # where the flap belongs: hinged on the body fabric next to its crease
+        dl = np.min(np.linalg.norm(local[body_v, None] - local[None, cv], axis=2), axis=1)
+        near_c = body_v[dl < CREASE_FIT]
+        goal = goal_all.copy()
+        if len(near_c) >= 3:
+            R, t = _fit(local[near_c], P[near_c, :2])
+            goal[fv] = local[fv] @ R.T + t
+        flap = np.zeros(len(P), bool)
+        flap[fv] = True
+        m.hints = {"xy": P[:, :2].copy(), "goal": goal, "goal_all": goal_all, "top": top, "edge": edge,
+                   "flap": flap, "body": is_body & ~flap, "rest": local}
         missing.append(m)
     missing.sort(key=lambda m: -m.area)
     # where the flat garment lies now (for drawing): the rigid fit of its body vertices

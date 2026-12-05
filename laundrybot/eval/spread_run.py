@@ -62,6 +62,9 @@ def main() -> None:
     ap.add_argument("--fold-model", type=Path, default=None, help="fold classifier (default: the package's, if any)")
     ap.add_argument("--no-fold-model", action="store_true", help="don't use a fold classifier (fixed move order)")
     ap.add_argument("--fix-order", default=None, help="fixed order of fold-fix moves, e.g. tuck,rod-over,rod-under (no classifier)")
+    ap.add_argument("--moves", default=None,
+                    help="the only fold-fix moves to use, in this order, whatever the side (e.g. peel or tuck-any): the move lab")
+    ap.add_argument("--fix-max", type=int, default=None, help="at most this many fold-fix moves")
     ap.add_argument("--no-images", action="store_true")
     ap.add_argument("--video", action="store_true", help="also record <tag>.mp4: the ceiling camera, 15x real time")
     args = ap.parse_args()
@@ -156,6 +159,11 @@ def main() -> None:
     d.on_decision = on_decision
     if args.fix_order:
         d.FIX_MOVES, args.no_fold_model = tuple(args.fix_order.split(",")), True
+    if args.moves:
+        d.FIX_MOVES = d.FIX_MOVES_TUCKED = tuple(args.moves.split(","))
+        args.no_fold_model = True
+    if args.fix_max is not None:
+        d.FIX_MAX = args.fix_max
     if not args.no_fold_model:
         from ..fold_class import MODEL_PATH, FoldClassifier
 

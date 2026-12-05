@@ -42,6 +42,7 @@ class MissingPart:
     depth: float  # how far the missing area reaches from the crease along direction (m)
     crease_ends: tuple = ()  # the two ends of the fold line (world xy)
     on_top: bool | None = None  # known side of the flap (only from the evaluation oracle; else unknown)
+    hints: dict | None = None  # the oracle's full picture, for the move lab (see eval/oracle.py)
 
 
 @dataclass

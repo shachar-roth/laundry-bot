@@ -319,7 +319,6 @@ class Unpiler(Director):
             corners = [(poly[k], corner_angle(poly[k - 1], poly[k], poly[(k + 1) % len(poly)])) for k in range(len(poly))]
         inner = v.inner_points
         centre = inner.mean(axis=0)
-        sep_min = 2 * self.g.footprint_radius + 0.06
         out = []
         for i, j in itertools.combinations(range(len(corners)), 2):
             (pi, ai), (pj, aj) = corners[i], corners[j]
@@ -334,15 +333,10 @@ class Unpiler(Director):
             frac = float(np.mean((inner - pi) @ n > -0.02))
             if frac < 0.8:
                 continue
-            # angle the robots outward until their bases clear each other
-            for theta in np.radians(np.arange(0, 61, 5)):
-                ni = np.array([math.cos(theta) * n[0] + math.sin(theta) * u[0], math.cos(theta) * n[1] + math.sin(theta) * u[1]])
-                nj = np.array([math.cos(theta) * n[0] - math.sin(theta) * u[0], math.cos(theta) * n[1] - math.sin(theta) * u[1]])
-                si, sj = pi - ni * self.REACH, pj - nj * self.REACH
-                if np.linalg.norm(si - sj) >= sep_min:
-                    break
-            else:
+            stages = self.stage_pair(pi, pj, n)
+            if stages is None:
                 continue
+            si, sj = stages[0].xy, stages[1].xy
             ends = [si - n * self.EDGE_DRAG, sj - n * self.EDGE_DRAG]
             if not all(self.in_bounds(p, 0.05) for p in [si, sj] + ends):
                 continue
@@ -353,9 +347,21 @@ class Unpiler(Director):
                 to_home = home - centre
                 if np.linalg.norm(to_home) > 0.1:
                     score *= 1.0 + 0.6 * float(-n @ to_home) / float(np.linalg.norm(to_home))
-            stages = [Pose2D(si[0], si[1], math.atan2(ni[1], ni[0])), Pose2D(sj[0], sj[1], math.atan2(nj[1], nj[0]))]
             out.append({"grabs": [pi, pj], "stages": stages, "n": n, "score": score, "angles": (ai, aj)})
         return sorted(out, key=lambda c: -c["score"])
+
+    def stage_pair(self, pi: np.ndarray, pj: np.ndarray, n: np.ndarray) -> list[Pose2D] | None:
+        """Where two robots stand to grab pi and pj and pull toward -n: REACH behind
+        each point, facing n, angled outward until their bases clear each other."""
+        u = (pj - pi) / max(float(np.linalg.norm(pj - pi)), 1e-9)
+        sep_min = 2 * self.g.footprint_radius + 0.06
+        for theta in np.radians(np.arange(0, 61, 5)):
+            ni = np.array([math.cos(theta) * n[0] + math.sin(theta) * u[0], math.cos(theta) * n[1] + math.sin(theta) * u[1]])
+            nj = np.array([math.cos(theta) * n[0] - math.sin(theta) * u[0], math.cos(theta) * n[1] - math.sin(theta) * u[1]])
+            si, sj = pi - ni * self.REACH, pj - nj * self.REACH
+            if np.linalg.norm(si - sj) >= sep_min:
+                return [Pose2D(si[0], si[1], math.atan2(ni[1], ni[0])), Pose2D(sj[0], sj[1], math.atan2(nj[1], nj[0]))]
+        return None
 
     def plan_edge_spread(self, v: ClothObservation, home: np.ndarray | None = None):
         """The hand-written choice: the longest edge with the most fabric
@@ -690,6 +696,8 @@ class Unpiler(Director):
                          "attempt": attempt + 1, "p_on_top": None if p_top is None else round(float(p_top), 3)}
                 if move == "tuck":
                     done = yield from self.tuck_pull(name, v, m, hm, entry)
+                elif move in self.LAB_MOVES:
+                    done = yield from getattr(self, self.LAB_MOVES[move])(name, v, m, hm, entry)
                 else:
                     done = yield from self.rod_sweep(name, v, m, hm, move.split("-")[1], entry)
                 entry["done"] = bool(done)
@@ -816,6 +824,143 @@ class Unpiler(Director):
         dist = 2 * back + 0.05
         entry["pull"] = round(dist, 3)
         yield from self.drag_edge(robots, cand["n"], dist)
+        return True
+
+    # ---------------------------------------------- moves that need the oracle's full picture
+    # The move lab (scripts/move_lab.py) looks for moves that work when recognition is
+    # perfect: these take where every point of the garment is and where it belongs
+    # (MissingPart.hints, from eval/oracle.py). Recognition comes later.
+    LAB_MOVES = {"peel": "peel", "peel1": "peel_one", "tuck-any": "tuck_any", "place": "place_move"}
+    LAB_INSET = 0.02  # grab this far inside the fabric from the chosen mesh point
+    LAB_SEP = 0.2  # two grab points at least this far apart, else one robot does it
+
+    @staticmethod
+    def _spread_pair(idx: np.ndarray, xy: np.ndarray, along: np.ndarray, sep: float) -> list[int]:
+        """Of the points idx, the two farthest apart along `along`; [] if closer than sep."""
+        a = xy[idx] @ along
+        i, j = int(idx[int(np.argmin(a))]), int(idx[int(np.argmax(a))])
+        return [i, j] if np.linalg.norm(xy[i] - xy[j]) >= sep else []
+
+    def _inset(self, pts: np.ndarray, towards: np.ndarray) -> np.ndarray:
+        d = towards - pts
+        return pts + d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9) * self.LAB_INSET
+
+    def place_points(self, name: str, grabs: np.ndarray, places: np.ndarray, label: str) -> Task:
+        """The fold primitive, for any points: pinch each (top layer only), carry it
+        over in an arc and lay it at its place. One robot per point."""
+        try:
+            plan = self.plan_fold(list(grabs), list(places))
+        except FoldFailed as e:
+            self.log(f"{name}: {label}: {e}")
+            return False
+        self.phase = f"{name}: {label}"
+        self.keypoints = {f"grab {k + 1}": g for k, g in enumerate(grabs)} | {f"place {k + 1}": p for k, p in enumerate(places)}
+        yield from self.drive_all([(a.robot, a.stage) for a in plan])
+        ok = yield from parallel(*(self.pick(a.robot, a.grab, inset=0.0, touch=True, refine=None, detector=self.detectors[name])
+                                   for a in plan))
+        if not all(ok):
+            self.log(f"{name}: {label}: grasp failed {ok}")
+            yield from parallel(*(self.release_and_back_off(a.robot, back=0.1) for a in plan))
+            self.keypoints = {}
+            return False
+        yield from self.carry(plan)
+        yield from parallel(*(self.move_arm(a.robot, a.robot.tip[0], self.PLACE_Z, speed=0.1) for a in plan))
+        yield from parallel(*(self.release_and_back_off(a.robot) for a in plan))
+        self.keypoints = {}
+        return True
+
+    def _carry_points(self, name: str, m, ok: np.ndarray, goal: np.ndarray, entry: dict, label: str, robots: int) -> Task:
+        """Carry the most misplaced of the points `ok` to where they belong (two
+        far apart along the crease, or the single worst one)."""
+        h = m.hints
+        xy = h["xy"]
+        disp = np.linalg.norm(goal - xy, axis=1)
+        if not ok.any() or disp[ok].max() < 0.03:
+            self.log(f"{name}: {label}: nothing to carry")
+            return False
+        idx = np.flatnonzero(ok & (disp >= 0.6 * disp[ok].max()))
+        along = np.array([-m.direction[1], m.direction[0]])
+        pts = self._spread_pair(idx, xy, along, self.LAB_SEP) if robots >= 2 else []
+        if not pts:
+            pts = [int(idx[int(np.argmax(disp[idx]))])]
+        mid, gmid = xy[ok].mean(axis=0), goal[ok].mean(axis=0)
+        grabs, places = self._inset(xy[pts], mid), self._inset(goal[pts], gmid)
+        entry.update(points=len(pts), carry=round(float(disp[pts].mean()), 3))
+        done = yield from self.place_points(name, grabs, places, label)
+        if not done and len(pts) == 2:  # no room for two robots: the worse point alone
+            k = pts[int(np.argmax(disp[pts]))]
+            entry.update(points=1, carry=round(float(disp[k]), 3))
+            done = yield from self.place_points(name, self._inset(xy[[k]], mid), self._inset(goal[[k]], gmid), label)
+        return done
+
+    def peel(self, name: str, v: ClothObservation, m, hm, entry: dict, robots: int = 2) -> Task:
+        """Unfold a flap lying on top the way it was folded, backwards: pinch the
+        flap's far points (top layer) and lay them back where they belong, across
+        the crease. Any flap size: it is the fold primitive run in reverse."""
+        if m.hints is None:
+            self.log(f"{name}: peel needs the oracle's picture")
+            return False
+        h = m.hints
+        return (yield from self._carry_points(name, m, h["flap"] & h["top"], h["goal"], entry, f"peeling the {m.part} back", robots))
+
+    def peel_one(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
+        return (yield from self.peel(name, v, m, hm, entry, robots=1))
+
+    def place_move(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
+        """Put the most misplaced fabric on top where it belongs in the flat garment
+        (fitted to the whole body), fold or not."""
+        if m.hints is None:
+            return False
+        h = m.hints
+        return (yield from self._carry_points(name, m, h["top"], h["goal_all"], entry, "putting it where it belongs", 2))
+
+    def tuck_any(self, name: str, v: ClothObservation, m, hm, entry: dict) -> Task:
+        """The tuck pull without needing a straight edge: pinch the body (top layer)
+        far behind the tucked flap, at any two points, and draw the garment off the
+        flap by twice its length."""
+        if m.hints is None:
+            return False
+        h = m.hints
+        u, c = m.direction, m.crease
+        back = min(m.depth, self.TUCK_MAX_FLAP)
+        xy = h["xy"]
+        behind = (c - xy) @ u
+        ok = h["body"] & h["top"] & (behind >= back + self.TUCK_MIN_BEHIND)
+        if not ok.any():
+            self.log(f"{name}: no body fabric far enough behind the tucked {m.part} to pull by")
+            return False
+        idx = np.flatnonzero(ok & (behind >= behind[ok].max() - 0.12))  # the far end of the body
+        along = np.array([-u[1], u[0]])
+        pts = self._spread_pair(idx, xy, along, self.LAB_SEP)
+        grabs = self._inset(xy[pts], xy[h["body"]].mean(axis=0)) if pts else None
+        stages = self.stage_pair(grabs[0], grabs[1], u) if pts else None
+        robots = self.robots[:2]
+        if stages is not None and not all(self.in_bounds(st.xy, 0.05) for st in stages):
+            stages = None
+        if stages is None:  # one robot, at the farthest point
+            k = int(idx[int(np.argmax(behind[idx]))])
+            grabs = self._inset(xy[[k]], xy[h["body"]].mean(axis=0))
+            st = grabs[0] - u * self.REACH
+            stages = [Pose2D(st[0], st[1], math.atan2(u[1], u[0]))]
+            robots = [min(robots, key=lambda r: np.linalg.norm(self.pose(r).xy - st))]
+        elif sum(np.linalg.norm(self.pose(r).xy - st.xy) for r, st in zip(robots[::-1], stages)) < \
+                sum(np.linalg.norm(self.pose(r).xy - st.xy) for r, st in zip(robots, stages)):
+            robots = robots[::-1]
+        dist = 2 * back + 0.05
+        entry.update(back=round(back, 3), points=len(grabs), pull=round(dist, 3))
+        self.phase = f"{name}: pulling it off the tucked {m.part} (any grip)"
+        self.keypoints = {f"grab {k + 1}": g for k, g in enumerate(grabs)}
+        yield from self.drive_all(list(zip(robots, stages)))
+        ok = yield from parallel(*(self.pick(r, g, inset=0.0, touch=True, refine=None, detector=self.detectors[name])
+                                   for r, g in zip(robots, grabs)))
+        if not all(ok):
+            self.log(f"{name}: grasp failed {ok}")
+            yield from parallel(*(self.release_and_back_off(r, back=0.1) for r in robots))
+            self.keypoints = {}
+            return False
+        yield from parallel(*(self.move_arm(r, r.tip[0], self.EDGE_LIFT, speed=0.2) for r in robots))
+        yield from self.drag_edge(robots, u, dist)
+        self.keypoints = {}
         return True
 
     # rod bottom above the floor, in fabric layers: "over" slides on the lower layer, under a
