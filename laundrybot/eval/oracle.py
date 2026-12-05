@@ -100,6 +100,7 @@ def _robust_fit(src: np.ndarray, dst: np.ndarray, iters: int = 4) -> tuple[np.nd
 
 
 MOVED = 0.04  # m: a point this far from where it belongs is out of place
+FLAT = 0.7  # mean |normal z| of a point's triangles: at least this to pinch it (a curled edge stands up)
 
 
 def _out_of_place_region(seed: np.ndarray, off: np.ndarray, tris: np.ndarray) -> np.ndarray:
@@ -164,6 +165,13 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
     body_v = np.unique(tris[body].ravel())
     body_xy, body_z = P[body_v, :2], P[body_v, 2]
     top, edge = _mesh_hints(P, tris)
+    # flat enough to pinch: the fabric around the point faces up or down, not a curled-up edge
+    vn = np.zeros(len(P))
+    vc = np.zeros(len(P))
+    for k in range(3):
+        np.add.at(vn, tris[:, k], np.abs(nz))
+        np.add.at(vc, tris[:, k], 1.0)
+    flat = vn / np.maximum(vc, 1) >= FLAT
     flap_any = np.zeros(len(P), bool)
     flap_any[np.unique(tris[flipped].ravel())] = True
     is_body = np.zeros(len(P), bool)
@@ -228,7 +236,8 @@ def oracle_check(item: str, P: np.ndarray, rest: np.ndarray, tris: np.ndarray, c
         flap = np.zeros(len(P), bool)
         flap[fv] = True
         off = np.linalg.norm(goal_all - P[:, :2], axis=1) > MOVED
-        m.hints = {"xy": P[:, :2].copy(), "goal": goal_all, "goal_all": goal_all,
+        m.hints = {"xy": P[:, :2].copy(), "goal": goal_all, "goal_all": goal_all, "flat": flat,
+                   "tris": tris, "tri_flat": np.abs(nz) >= FLAT,
                    "moved": _out_of_place_region(flap, off, tris), "top": top, "edge": edge,
                    "flap": flap, "body": is_body & ~flap, "rest": local}
         missing.append(m)

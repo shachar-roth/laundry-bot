@@ -831,7 +831,6 @@ class Unpiler(Director):
     # perfect: these take where every point of the garment is and where it belongs
     # (MissingPart.hints, from eval/oracle.py). Recognition comes later.
     LAB_MOVES = {"peel": "peel", "peel1": "peel_one", "tuck-any": "tuck_any", "place": "place_move"}
-    LAB_INSET = 0.01  # grab this far inside the fabric from the chosen mesh point
     LAB_OVERSHOOT = 0.03  # lay carried points this much past where they belong: the edge hanging below lays out flat
     LAB_SEP = 0.2  # two grab points at least this far apart, else one robot does it
     LAB_PINCH = 0.004  # pinch depth: the top layer alone (a fold's two layers lie ~8 mm apart in the sim)
@@ -842,10 +841,6 @@ class Unpiler(Director):
         a = xy[idx] @ along
         i, j = int(idx[int(np.argmin(a))]), int(idx[int(np.argmax(a))])
         return [i, j] if np.linalg.norm(xy[i] - xy[j]) >= sep else []
-
-    def _inset(self, pts: np.ndarray, towards: np.ndarray) -> np.ndarray:
-        d = towards - pts
-        return pts + d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9) * self.LAB_INSET
 
     def place_points(self, name: str, grabs: np.ndarray, places: np.ndarray, label: str) -> Task:
         """The fold primitive, for any points: pinch each (top layer only), carry it
@@ -873,30 +868,41 @@ class Unpiler(Director):
         return True
 
     def _carry_points(self, name: str, m, ok: np.ndarray, goal: np.ndarray, entry: dict, label: str, robots: int) -> Task:
-        """Carry the most misplaced of the points `ok` to where they belong (two
-        far apart along the crease, or the single worst one)."""
+        """Carry the most misplaced fabric among the points `ok` to where it belongs:
+        two spots far apart along the crease, or the single worst one. A spot is
+        the middle of a mesh triangle of the top layer lying flat, so the fingertip
+        comes down on that layer (beside a curled-up edge it finds the one below)."""
         h = m.hints
-        xy = h["xy"]
-        disp = np.linalg.norm(goal - xy, axis=1)
-        if not ok.any() or disp[ok].max() < 0.03:
+        xy, tris = h["xy"], h["tris"]
+        cand = ok[tris].all(axis=1)
+        if (cand & h["tri_flat"]).any():
+            cand &= h["tri_flat"]
+        cxy, cgoal = xy[tris].mean(axis=1), goal[tris].mean(axis=1)
+        disp = np.linalg.norm(cgoal - cxy, axis=1)
+        if not cand.any() or disp[cand].max() < 0.03:
             self.log(f"{name}: {label}: nothing to carry")
             return False
-        idx = np.flatnonzero(ok & (disp >= 0.6 * disp[ok].max()))
+        idx = np.flatnonzero(cand & (disp >= 0.6 * disp[cand].max()))
         along = np.array([-m.direction[1], m.direction[0]])
-        pts = self._spread_pair(idx, xy, along, self.LAB_SEP) if robots >= 2 else []
+        pts = self._spread_pair(idx, cxy, along, self.LAB_SEP) if robots >= 2 else []
         if not pts:
             pts = [int(idx[int(np.argmax(disp[idx]))])]
-        mid, gmid = xy[ok].mean(axis=0), goal[ok].mean(axis=0)
-        grabs, places = self._inset(xy[pts], mid), self._inset(goal[pts], gmid)
-        d = places - grabs
-        places = places + d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9) * self.LAB_OVERSHOOT
+
+        def targets(k):
+            g, pl = cxy[k], cgoal[k]
+            d = pl - g
+            return g, pl + d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9) * self.LAB_OVERSHOOT
+
+        grabs, places = targets(pts)
         entry.update(points=len(pts), carry=round(float(disp[pts].mean()), 3),
                      grabs=np.round(grabs, 3).tolist(), places=np.round(places, 3).tolist())
         done = yield from self.place_points(name, grabs, places, label)
-        if not done and len(pts) == 2:  # no room for two robots: the worse point alone
-            k = pts[int(np.argmax(disp[pts]))]
-            entry.update(points=1, carry=round(float(disp[k]), 3))
-            done = yield from self.place_points(name, self._inset(xy[[k]], mid), self._inset(goal[[k]], gmid), label)
+        if not done and len(pts) == 2:  # no room for two robots: the worse spot alone
+            k = [pts[int(np.argmax(disp[pts]))]]
+            grabs, places = targets(k)
+            entry.update(points=1, carry=round(float(disp[k[0]]), 3), grabs=np.round(grabs, 3).tolist(),
+                         places=np.round(places, 3).tolist())
+            done = yield from self.place_points(name, grabs, places, label)
         return done
 
     def peel(self, name: str, v: ClothObservation, m, hm, entry: dict, robots: int = 2) -> Task:
@@ -930,23 +936,26 @@ class Unpiler(Director):
         h = m.hints
         u, c = m.direction, m.crease
         back = min(m.depth, self.TUCK_MAX_FLAP)
-        xy = h["xy"]
-        behind = (c - xy) @ u
-        ok = h["body"] & h["top"] & (behind >= back + self.TUCK_MIN_BEHIND)
+        tris = h["tris"]
+        cxy = h["xy"][tris].mean(axis=1)  # spots: middles of top-layer triangles lying flat (see _carry_points)
+        behind = (c - cxy) @ u
+        ok = (h["body"] & h["top"])[tris].all(axis=1) & (behind >= back + self.TUCK_MIN_BEHIND)
+        if (ok & h["tri_flat"]).any():
+            ok &= h["tri_flat"]
         if not ok.any():
             self.log(f"{name}: no body fabric far enough behind the tucked {m.part} to pull by")
             return False
         idx = np.flatnonzero(ok & (behind >= behind[ok].max() - 0.12))  # the far end of the body
         along = np.array([-u[1], u[0]])
-        pts = self._spread_pair(idx, xy, along, self.LAB_SEP)
-        grabs = self._inset(xy[pts], xy[h["body"]].mean(axis=0)) if pts else None
+        pts = self._spread_pair(idx, cxy, along, self.LAB_SEP)
+        grabs = cxy[pts] if pts else None
         stages = self.stage_pair(grabs[0], grabs[1], u) if pts else None
         robots = self.robots[:2]
         if stages is not None and not all(self.in_bounds(st.xy, 0.05) for st in stages):
             stages = None
         if stages is None:  # one robot, at the farthest point
             k = int(idx[int(np.argmax(behind[idx]))])
-            grabs = self._inset(xy[[k]], xy[h["body"]].mean(axis=0))
+            grabs = cxy[[k]]
             st = grabs[0] - u * self.REACH
             stages = [Pose2D(st[0], st[1], math.atan2(u[1], u[0]))]
             robots = [min(robots, key=lambda r: np.linalg.norm(self.pose(r).xy - st))]
