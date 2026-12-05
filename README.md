@@ -665,7 +665,8 @@ Results (7 machines, ~$4 in all including the false starts below):
 - **Flaps on top are solved**, any size: carrying the flap's far points back
   where they belong takes a 1000 cm^2 towel flap from 0.57 to 1.00 in one
   move, a shirt sleeve from 0.84 to 0.97, a crumpled shirt's big flap +0.51.
-  The rod only works on clean planted towel folds.
+  The rod does well only on clean planted towel folds (+0.20 to +0.35);
+  elsewhere +0.01 to +0.09, and about zero on crumples.
 - **Tucked flaps are not**: the best is still the existing tuck pull / rod
   under on planted folds (+0.19 / +0.45 on towels), and on crumples nothing
   works reliably. 3 of the 4 states no move helped are tucked flaps on
