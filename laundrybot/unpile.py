@@ -831,7 +831,8 @@ class Unpiler(Director):
     # perfect: these take where every point of the garment is and where it belongs
     # (MissingPart.hints, from eval/oracle.py). Recognition comes later.
     LAB_MOVES = {"peel": "peel", "peel1": "peel_one", "tuck-any": "tuck_any", "place": "place_move"}
-    LAB_INSET = 0.02  # grab this far inside the fabric from the chosen mesh point
+    LAB_INSET = 0.01  # grab this far inside the fabric from the chosen mesh point
+    LAB_OVERSHOOT = 0.03  # lay carried points this much past where they belong: the edge hanging below lays out flat
     LAB_SEP = 0.2  # two grab points at least this far apart, else one robot does it
     LAB_PINCH = 0.004  # pinch depth: the top layer alone (a fold's two layers lie ~8 mm apart in the sim)
 
@@ -887,6 +888,8 @@ class Unpiler(Director):
             pts = [int(idx[int(np.argmax(disp[idx]))])]
         mid, gmid = xy[ok].mean(axis=0), goal[ok].mean(axis=0)
         grabs, places = self._inset(xy[pts], mid), self._inset(goal[pts], gmid)
+        d = places - grabs
+        places = places + d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9) * self.LAB_OVERSHOOT
         entry.update(points=len(pts), carry=round(float(disp[pts].mean()), 3),
                      grabs=np.round(grabs, 3).tolist(), places=np.round(places, 3).tolist())
         done = yield from self.place_points(name, grabs, places, label)
