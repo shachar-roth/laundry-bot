@@ -691,8 +691,16 @@ Bugs the lab found on the way (each made a move look bad that wasn't):
 - a curled-up sleeve end: the fingertip came down beside it and pinched the
   body below (-0.58). Grabs are now the middle of a flat top-layer triangle.
 
-Next: a move for tucked flaps on crumpled garments (the one situation left
-without one), then recognition: telling which points are where well enough
+One trial per state and move is noisy: the same peel from the same saved
+state, with the same grab and place, gave +0.126 on a cloud GPU and -0.003 on
+a CPU (shirt sleeve), and +0.16 to +0.46 for the towel across runs. The
+averages over 24+ states hold; how often each move works on a given
+situation needs repeats. Videos: `output/videos/move_lab_peel_towel.mp4`
+(0.57 -> 0.80) and `move_lab_peel_sleeve.mp4` (a repeat where carrying the
+sleeve dragged the shirt along instead).
+
+Next: repeats to measure each move's success rate; a move for tucked flaps on
+crumpled garments (the one situation left without one); then recognition: telling which points are where well enough
 to drive peel / place from the cameras.
 
 ### Staying in view
