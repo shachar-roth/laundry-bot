@@ -84,7 +84,20 @@ def main() -> int:
             if g:
                 say(f"- {m}: mean {np.mean(g):+.3f} over {len(g)} started, made it worse (< -0.02) in {hurt}")
         best = [max((gain(s, m) for m in moves if gain(s, m) is not None), default=0.0) for s in sts]
-        say(f"- best move per state: mean {np.mean(best):+.3f}; gains >= 0.02 in {sum(b >= 0.02 for b in best)} of {len(sts)}\n")
+        say(f"- best move per state: mean {np.mean(best):+.3f}; gains >= 0.02 in {sum(b >= 0.02 for b in best)} of {len(sts)}")
+        for m in moves + ["best"]:
+            fb, fa, cov = [], [], []
+            for s in sts:
+                cands = [(gain(s, mm), mm) for mm in moves if gain(s, mm) is not None]
+                mm = max(cands)[1] if m == "best" and cands else m
+                r = by_state[s].get(mm)
+                if r is None or not r["started"] or r["error"] or r["folded_before"] is None:
+                    continue
+                fb.append(r["folded_before"]); fa.append(r["folded_after"]); cov.append(r["final"])
+            if fb:
+                say(f"  - folded area left, {m}: {1e4 * np.mean(fb):.0f} -> {1e4 * np.mean(fa):.0f} cm2 "
+                    f"({100 * (1 - np.sum(fa) / max(np.sum(fb), 1e-9)):.0f}% unfolded); final coverage {np.mean(cov):.3f}")
+        say("")
 
     say("## Unsolved: no move gained 0.02\n")
     for st in sorted(situ):
