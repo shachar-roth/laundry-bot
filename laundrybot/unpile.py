@@ -833,6 +833,7 @@ class Unpiler(Director):
     LAB_MOVES = {"peel": "peel", "peel1": "peel_one", "tuck-any": "tuck_any", "place": "place_move"}
     LAB_INSET = 0.02  # grab this far inside the fabric from the chosen mesh point
     LAB_SEP = 0.2  # two grab points at least this far apart, else one robot does it
+    LAB_PINCH = 0.004  # pinch depth: the top layer alone (a fold's two layers lie ~8 mm apart in the sim)
 
     @staticmethod
     def _spread_pair(idx: np.ndarray, xy: np.ndarray, along: np.ndarray, sep: float) -> list[int]:
@@ -856,7 +857,8 @@ class Unpiler(Director):
         self.phase = f"{name}: {label}"
         self.keypoints = {f"grab {k + 1}": g for k, g in enumerate(grabs)} | {f"place {k + 1}": p for k, p in enumerate(places)}
         yield from self.drive_all([(a.robot, a.stage) for a in plan])
-        ok = yield from parallel(*(self.pick(a.robot, a.grab, inset=0.0, touch=True, refine=None, detector=self.detectors[name])
+        ok = yield from parallel(*(self.pick(a.robot, a.grab, inset=0.0, touch=True, refine=None, detector=self.detectors[name],
+                                             depth=self.LAB_PINCH)
                                    for a in plan))
         if not all(ok):
             self.log(f"{name}: {label}: grasp failed {ok}")
@@ -885,7 +887,8 @@ class Unpiler(Director):
             pts = [int(idx[int(np.argmax(disp[idx]))])]
         mid, gmid = xy[ok].mean(axis=0), goal[ok].mean(axis=0)
         grabs, places = self._inset(xy[pts], mid), self._inset(goal[pts], gmid)
-        entry.update(points=len(pts), carry=round(float(disp[pts].mean()), 3))
+        entry.update(points=len(pts), carry=round(float(disp[pts].mean()), 3),
+                     grabs=np.round(grabs, 3).tolist(), places=np.round(places, 3).tolist())
         done = yield from self.place_points(name, grabs, places, label)
         if not done and len(pts) == 2:  # no room for two robots: the worse point alone
             k = pts[int(np.argmax(disp[pts]))]
@@ -947,11 +950,12 @@ class Unpiler(Director):
                 sum(np.linalg.norm(self.pose(r).xy - st.xy) for r, st in zip(robots, stages)):
             robots = robots[::-1]
         dist = 2 * back + 0.05
-        entry.update(back=round(back, 3), points=len(grabs), pull=round(dist, 3))
+        entry.update(back=round(back, 3), points=len(grabs), pull=round(dist, 3), grabs=np.round(grabs, 3).tolist())
         self.phase = f"{name}: pulling it off the tucked {m.part} (any grip)"
         self.keypoints = {f"grab {k + 1}": g for k, g in enumerate(grabs)}
         yield from self.drive_all(list(zip(robots, stages)))
-        ok = yield from parallel(*(self.pick(r, g, inset=0.0, touch=True, refine=None, detector=self.detectors[name])
+        ok = yield from parallel(*(self.pick(r, g, inset=0.0, touch=True, refine=None, detector=self.detectors[name],
+                                             depth=self.LAB_PINCH)
                                    for r, g in zip(robots, grabs)))
         if not all(ok):
             self.log(f"{name}: grasp failed {ok}")

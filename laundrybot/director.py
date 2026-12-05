@@ -739,12 +739,12 @@ class Director:
         return best
 
     def pick(self, rs: RobotState, corner: np.ndarray, inset: float = 0.015, touch: bool = False,
-             refine: str | None = "inside", detector: ClothDetector | None = None) -> Task:
+             refine: str | None = "inside", detector: ClothDetector | None = None, depth: float = 0.012) -> Task:
         """Grasp near a corner. We aim `inset` metres inside the cloth: aiming at
         the exact edge risks closing on bare floor.
 
         touch=True (for piles): lower slowly until the fingertip touches fabric,
-        then pinch only the top layer."""
+        then pinch only the top layer(s): fabric within `depth` of the top."""
         if self.cloth is not None and inset > 0:
             inward = self.cloth.centre - corner
             corner = corner + inward / np.linalg.norm(inward) * inset
@@ -783,7 +783,7 @@ class Director:
                 yield from self.move_arm(rs, r, z)
             self.last_touch_z = z
             yield from self.wait(0.2)
-            rs.driver.set_gripper(True, depth=0.012)
+            rs.driver.set_gripper(True, depth=depth)
         else:
             yield from self.move_arm(rs, r, self.HOVER_Z)
             yield from self.move_arm(rs, r, self.GRASP_Z, speed=0.1)

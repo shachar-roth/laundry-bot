@@ -175,7 +175,7 @@ def main() -> int:
             tag = f"{st['tag']}__{move}"
             cmd = RUN + ["--item", st["item"], "--seed", str(st["seed"]), "--strategy", "fix-only-oracle", "--moves", move,
                          "--fix-max", str(args.fix_max), "--start-state", st["path"], "--tag", tag, "--out", str(trials),
-                         "--max-time", str(args.max_time), "--no-images"]
+                         "--max-time", str(args.max_time), "--no-images", "--save-states", str(out / "after" / st["tag"])]
             if args.video is not None and (not args.video or any(st["tag"].startswith(p) for p in args.video)):
                 cmd.append("--video")
             with open(out / f"{tag}.log", "w") as f:
