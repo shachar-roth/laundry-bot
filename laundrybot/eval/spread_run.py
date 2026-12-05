@@ -65,6 +65,8 @@ def main() -> None:
     ap.add_argument("--moves", default=None,
                     help="the only fold-fix moves to use, in this order, whatever the side (e.g. peel or tuck-any): the move lab")
     ap.add_argument("--fix-max", type=int, default=None, help="at most this many fold-fix moves")
+    ap.add_argument("--settle", type=float, default=0.0,
+                    help="let the cloth settle this many seconds (robots idle) before the start is measured: planted folds move at first")
     ap.add_argument("--no-images", action="store_true")
     ap.add_argument("--video", action="store_true", help="also record <tag>.mp4: the ceiling camera, 15x real time")
     args = ap.parse_args()
@@ -86,6 +88,9 @@ def main() -> None:
                            centre=CRUMPLE_CENTRE, tag=f"_{args.item}")
     if args.prepare:
         return
+    while world.time < args.settle:
+        world.step(CTRL_DT)
+    args.max_time += args.settle
     world.sync_cloth()
     coverage = lambda: round(covered_area(world.vertex_positions()[:, :2], tris[0]) / flat, 3)
     trace = [coverage()]

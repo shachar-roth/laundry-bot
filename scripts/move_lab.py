@@ -123,6 +123,7 @@ def main() -> int:
     ap.add_argument("--items", nargs="+", default=["towel", "shirt", "pants"], help="--crumples: garments")
     ap.add_argument("--only", nargs="+", default=None, help="state name prefixes to keep")
     ap.add_argument("--fix-max", type=int, default=3)
+    ap.add_argument("--settle", type=float, default=10.0, help="seconds the cloth settles before the start is measured")
     ap.add_argument("--max-time", type=float, default=500.0)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--video", nargs="*", default=None, help="record videos (of these state prefixes; none listed: all)")
@@ -175,7 +176,7 @@ def main() -> int:
             tag = f"{st['tag']}__{move}"
             cmd = RUN + ["--item", st["item"], "--seed", str(st["seed"]), "--strategy", "fix-only-oracle", "--moves", move,
                          "--fix-max", str(args.fix_max), "--start-state", st["path"], "--tag", tag, "--out", str(trials),
-                         "--max-time", str(args.max_time), "--no-images", "--save-states", str(out / "after" / st["tag"])]
+                         "--max-time", str(args.max_time), "--no-images", "--settle", str(args.settle), "--save-states", str(out / "after" / st["tag"])]
             if args.video is not None and (not args.video or any(st["tag"].startswith(p) for p in args.video)):
                 cmd.append("--video")
             with open(out / f"{tag}.log", "w") as f:
